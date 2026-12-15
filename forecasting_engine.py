@@ -16,7 +16,7 @@ from typing import Optional
 
 import numpy as np
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
 from sklearn.model_selection import train_test_split
@@ -172,14 +172,30 @@ def get_trained_forecast_suite(csv_path: Path = BENCHMARK_CSV_PATH) -> TrainedFo
         return ColumnTransformer(
             transformers=[
                 ("num", StandardScaler(), num_idx),
-                ("cat", OneHotEncoder(handle_unknown="ignore"), cat_idx),
+                (
+                    "cat",
+                    OneHotEncoder(
+                        categories=[list(FOUNDATION_TYPES), list(FINISH_GRADES)],
+                        handle_unknown="ignore",
+                        sparse_output=False,
+                    ),
+                    cat_idx,
+                ),
             ]
         )
 
+    monotonic_cst = [1] * len(NUMERIC_FEATURES) + [0] * (len(FOUNDATION_TYPES) + len(FINISH_GRADES))
+
     specs = {
         "Ridge Regression": Ridge(alpha=5.0),
-        "Random Forest": RandomForestRegressor(n_estimators=120, random_state=42),
-        "Gradient Boosting": GradientBoostingRegressor(n_estimators=120, random_state=42),
+        "Random Forest": RandomForestRegressor(n_estimators=120, random_state=42, monotonic_cst=monotonic_cst),
+        "Gradient Boosting": HistGradientBoostingRegressor(
+            max_iter=150,
+            min_samples_leaf=5,
+            max_depth=4,
+            random_state=42,
+            monotonic_cst=monotonic_cst,
+        ),
     }
 
     trained_models: dict[str, Pipeline] = {}
@@ -257,7 +273,7 @@ def predict_project_cost(
 ) -> dict:
     """Run explainable ML early-stage cost forecast with uncertainty interval and sensitivity."""
     area = safe_float(total_built_up_area_m2, "Total built-up area (m²)", min_value=10.0, max_value=50000.0)
-    fl = safe_int(floors, "Floors", min_value=1, max_value=50)
+    fl = safe_int(floors, "Floors", min_value=1, max_value=200)
     loc_idx = safe_float(location_cost_index, "Location cost index", min_value=0.5, max_value=2.0)
     cem_idx = safe_float(cement_price_index, "Cement price index", min_value=0.5, max_value=2.0)
     stl_idx = safe_float(steel_price_index, "Steel price index", min_value=0.5, max_value=2.0)
@@ -316,6 +332,12 @@ def predict_project_cost(
 
     boq_diff = round(boq_grand_total - pred_total, 2) if boq_grand_total > 0 else None
     boq_diff_pct = round((boq_diff / pred_total) * 100.0, 2) if (boq_diff is not None and pred_total > 0) else None
+    extrapolation_warning = ""
+    if chosen_name in ("Gradient Boosting", "Random Forest") and (area > 1200.0 or fl > 6):
+        extrapolation_warning = (
+            f"Note: Selected inputs ({area:.2f} m², {fl} floor(s)) exceed the 55–1,200 m² / 1–6 floor normative "
+            "training range; tree-based models plateau outside training bounds—select Ridge Regression for larger scales."
+        )
 
     return {
         "selected_model": chosen_name,
@@ -333,5 +355,6 @@ def predict_project_cost(
         "boq_grand_total": round(boq_grand_total, 2),
         "boq_minus_ml": boq_diff,
         "boq_diff_pct": boq_diff_pct,
+        "extrapolation_warning": extrapolation_warning,
         "disclosure": DATASET_DISCLOSURE,
     }

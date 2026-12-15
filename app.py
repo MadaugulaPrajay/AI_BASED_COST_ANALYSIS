@@ -3083,6 +3083,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                     form_vals[k] = request.form.get(k).strip()
 
         ml_forecast = None
+        benchmark_ran = False
+        forecast_error = None
         try:
             ml_forecast = predict_project_cost(
                 total_built_up_area_m2=form_vals["total_built_up_area_m2"],
@@ -3095,11 +3097,22 @@ def create_app(test_config: dict | None = None) -> Flask:
                 model_name=form_vals["model_name"] or None,
                 boq_grand_total=totals["grand_total"],
             )
+            if request.method == "POST":
+                benchmark_ran = True
+                flash(
+                    f"ML cost benchmark updated using {ml_forecast['selected_model']}: "
+                    f"₹{ml_forecast['predicted_total']:,.2f} "
+                    f"({form_vals['total_built_up_area_m2']} m², {form_vals['floors']} floor(s), "
+                    f"{form_vals['foundation_type']}, {form_vals['finish_grade']}).",
+                    "success",
+                )
         except ValueError as exc:
-            flash(str(exc), "error")
+            forecast_error = str(exc)
+            flash(forecast_error, "error")
+            safe_floors = max(1, min(200, int(project.floors or 1)))
             ml_forecast = predict_project_cost(
                 total_built_up_area_m2=default_area,
-                floors=project.floors,
+                floors=safe_floors,
                 boq_grand_total=totals["grand_total"],
             )
 
@@ -3115,6 +3128,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             finish_grades=FINISH_GRADES,
             chart_sensitivity_json=sens_chart,
             chart_models_json=model_chart,
+            benchmark_ran=benchmark_ran,
+            forecast_error=forecast_error,
         )
 
     # ---------- STEP 4: BAR BENDING SCHEDULE (BBS) & STRUCTURED BOQ / ABSTRACT ----------

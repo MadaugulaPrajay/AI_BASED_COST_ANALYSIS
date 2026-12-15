@@ -425,6 +425,23 @@ def test_ml_forecasting_holdout_metrics_and_sensitivity():
     assert sens_by_pct[20]["cement_only_total"] > sens_by_pct[-15]["cement_only_total"]
     assert sens_by_pct[20]["steel_only_total"] > sens_by_pct[-15]["steel_only_total"]
 
+    # Monotonic sensitivity holds for Gradient Boosting on small residences too
+    small_gb = predict_project_cost(
+        total_built_up_area_m2=120.0,
+        floors=1,
+        model_name="Gradient Boosting",
+    )
+    gb_sens = {r["pct_change"]: r for r in small_gb["material_sensitivity"]}
+    assert gb_sens[-15]["cement_only_total"] <= gb_sens[0]["cement_only_total"] <= gb_sens[20]["cement_only_total"]
+    assert gb_sens[-15]["steel_only_total"] <= gb_sens[0]["steel_only_total"] <= gb_sens[20]["steel_only_total"]
+    assert small_gb["extrapolation_warning"] == ""
+
+    # Tree models warn clearly when inputs exceed the 55-1,200 m2 training bounds
+    large_gb = predict_project_cost(total_built_up_area_m2=2500.0, floors=4, model_name="Gradient Boosting")
+    assert "exceed the" in large_gb["extrapolation_warning"]
+    large_ridge = predict_project_cost(total_built_up_area_m2=2500.0, floors=4, model_name="Ridge Regression")
+    assert large_ridge["extrapolation_warning"] == ""
+
 
 def test_ml_forecast_route_get_and_post(client):
     """Verify /projects/<id>/forecast renders model comparisons and accepts sensitivity inputs."""
@@ -437,7 +454,7 @@ def test_ml_forecast_route_get_and_post(client):
     post_resp = client.post(
         f"/projects/{pid}/forecast",
         data={
-            "total_built_up_area_m2": "360",
+            "total_built_up_area_m2": "360.75",
             "floors": "3",
             "location_cost_index": "1.10",
             "foundation_type": "Raft / Mat",
@@ -450,6 +467,26 @@ def test_ml_forecast_route_get_and_post(client):
     assert post_resp.status_code == 200
     assert b"Raft / Mat" in post_resp.data
     assert b"Premium" in post_resp.data
+    assert b"ML cost benchmark updated using Gradient Boosting" in post_resp.data
+    assert b"step=\"0.01\"" in post_resp.data
+
+    # Tall buildings (51-200 floors) align with project_form bounds and handle validation fallback safely
+    tall_pid = _create_project(client, name="High-Rise 60F", area_per_floor=200.0, floors=60)
+    tall_resp = client.post(
+        f"/projects/{tall_pid}/forecast",
+        data={
+            "total_built_up_area_m2": "5",
+            "floors": "60",
+            "location_cost_index": "1.00",
+            "foundation_type": "Pile Foundation",
+            "finish_grade": "Standard",
+            "model_name": "",
+            "cement_price_index": "1.00",
+            "steel_price_index": "1.00",
+        },
+    )
+    assert tall_resp.status_code == 200
+    assert b"must be at least 10.0" in tall_resp.data
 
 
 def test_step3_sqlite_schema_migration_preserves_existing_data(tmp_path):
