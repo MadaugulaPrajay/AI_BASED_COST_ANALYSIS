@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% block title %}AI Assistant · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">EXPLAINABLE AI CONSTRUCTION ASSISTANT · {{ ai_model }}</p>
+    <h1>{{ project.name }} — Gemini Assistant</h1>
+    <p class="muted">
+      Verified BOQ Total: <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong> ·
+      {{ totals.total_built_up_area|round(2) }} m² total ·
+      {{ project.items|length }} item(s)
+    </p>
+  </div>
+  <div class="actions">
+    <span class="badge {{ 'add' if ai_configured else 'deduct' }}">
+      {{ "Gemini Connected" if ai_configured else "API Key Missing in .env" }}
+    </span>
+    <span class="badge" id="usage-badge">Daily requests: {{ usage_today }} / {{ daily_limit }}</span>
+    <form class="inline-form" method="post" action="{{ url_for('ai_assistant_clear', project_id=project.id) }}">
+      <button class="button" type="submit">Clear chat view</button>
+    </form>
+  </div>
+</div>
+
+<div class="ai-warning" style="margin-top:0;margin-bottom:16px">
+  <strong>Engineering Safeguard:</strong> {{ engineering_warning }}
+</div>
+
+<div class="ai-grid">
+  <section class="panel" style="margin-top:0">
+    <div class="section-head" style="margin-top:0">
+      <h2>1. Construction Assistant &amp; Cost Analysis</h2>
+      <span class="muted small">Reads live SQLite BOQ, MB &amp; Rate Analysis</span>
+    </div>
+
+    <div class="actions" style="margin-bottom:12px">
+      <button type="button" class="button" data-quick-mode="cost_analysis" data-quick-prompt="Analyze the major cost drivers, item shares, and Local vs. SOR variances in this project's BOQ. Highlight any overrun risks and price sensitivity.">Explain major costs &amp; risks</button>
+      <button type="button" class="button" data-quick-mode="audit" data-quick-prompt="Audit this project for missing Measurement Book rows, unlinked Rate Analysis items, placeholder demo rates, or incomplete estimation inputs.">Audit missing measurements &amp; rates</button>
+      <button type="button" class="button" data-quick-mode="summary" data-quick-prompt="Generate a concise civil engineering technical summary of this project's scope, quantities, material and labour requirements, and estimated cost.">Generate technical summary</button>
+    </div>
+
+    <div class="chat-feed" id="chat-feed">
+      {% if logs %}
+        {% for entry in logs %}
+        <div class="chat-turn">
+          <div class="chat-user">
+            <strong>You ({{ entry.mode }}):</strong> {{ entry.user_prompt }}
+          </div>
+          <div style="white-space:pre-line">{{ entry.payload.answer }}</div>
+          <div class="explain-box">
+            <div class="explain-card">
+              <h4>Information Used</h4>
+              <ul>
+                {% for inf in entry.payload.information_used or [] %}
+                <li>{{ inf }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+            <div class="explain-card">
+              <h4>Assumptions Made</h4>
+              <ul>
+                {% for a in entry.payload.assumptions_made or [] %}
+                <li>{{ a }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+            <div class="explain-card">
+              <h4>Reasoning</h4>
+              <p>{{ entry.payload.reasoning or "Based on verified project calculations." }}</p>
+            </div>
+            <div class="explain-card">
+              <h4>Missing Info &amp; Uncertainty</h4>
+              <ul>
+                {% for m in entry.payload.missing_information_and_uncertainty or [] %}
+                <li>{{ m }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+          </div>
+          <div class="ai-warning">{{ entry.payload.engineering_warning or engineering_warning }}</div>
+        </div>
+        {% endfor %}
+      {% else %}
+        <p class="muted small" id="empty-chat-hint">Ask any civil engineering question, IS 1200 rule clarification, or click one of the analysis buttons above.</p>
+      {% endif %}
+    </div>
+
+    <form id="assistant-chat-form" class="stack" style="margin-top:14px"
+          data-ask-url="{{ url_for('ai_assistant_ask', project_id=project.id) }}">
+      <label>Ask about this project, quantities, material/labour schedule, or IS 1200 rules
+        <textarea id="chat-prompt" rows="3" placeholder="e.g. How many bags of cement and tonnes of steel does my project currently require, and which BOQ item drives the highest cost?" required></textarea>
+      </label>
+      <div class="actions">
+        <button class="button primary" type="submit" id="chat-submit-btn">Ask Gemini Assistant →</button>
+        <span class="small muted" id="chat-status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel" style="margin-top:0">
+    <div class="section-head" style="margin-top:0">
+      <h2>2. Natural-Language Building Extractor</h2>
+      <span class="badge provisional">Approval Required</span>
+    </div>
+    <p class="muted small">Describe building work in plain English. Gemini extracts structured inputs and identifies missing dimensions—nothing is calculated or saved until you review and approve.</p>
+
+    <form id="nl-extract-form" class="stack"
+          data-extract-url="{{ url_for('ai_assistant_extract', project_id=project.id) }}"
+          data-approve-url="{{ url_for('ai_assistant_approve', project_id=project.id) }}">
+      <label>Describe building or work package
+        <textarea id="extract-text" rows="4" placeholder="Example: Estimate 230mm brick masonry for 2 long walls of 12m C/C and 2 short walls of 10m C/C, 3.0m high, deducting 1 door (1.0m × 2.1m) and 4 windows (1.5m × 1.2m)." required></textarea>
+      </label>
+      <div class="actions">
+        <button class="button primary" type="submit" id="extract-btn">Extract inputs for review</button>
+        <span class="small muted" id="extract-status"></span>
+      </div>
+    </form>
+
+    <div id="extraction-results"></div>
+  </section>
+</div>
+
+<script src="{{ url_for('static', filename='js/assistant.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,256 @@
+{% extends "base.html" %}
+{% block title %}Rate Analysis · {{ item.description }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">STAGE 3 · RESOURCE-BASED RATE ANALYSIS · {{ project.name }}</p>
+    <h1>{{ item.description }}</h1>
+    <p class="muted">
+      BOQ Qty: <strong>{{ "%.3f"|format(item.quantity) }} {{ item.unit }}</strong> ·
+      Current BOQ Rate: <strong>₹{{ "{:,.2f}".format(item.rate) }} / {{ item.unit }}</strong> ·
+      BOQ Amount: <strong>₹{{ "{:,.2f}".format(item.amount) }}</strong>
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('project_resources', project_id=project.id) }}">All Project Resources &amp; SOR →</a>
+    {% if item.item_type == 'Measured' %}
+    <a class="button" href="{{ url_for('item_measurements', item_id=item.id) }}">Measurement Book ({{ item.measurement_rows|length }})</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="note">
+  <strong>Rate Integrity &amp; Double-Counting Note:</strong> Initial resource prices are demonstration placeholders only, not official SOR rates.
+  {% if project.overhead_pct > 0 or project.contractor_profit_pct > 0 or project.gst_pct > 0 %}
+    Your project abstract currently applies <strong>{{ project.overhead_pct }}% Overheads</strong>, <strong>{{ project.contractor_profit_pct }}% Profit</strong> and <strong>{{ project.gst_pct }}% GST</strong> at project summary level — keep item-level Overheads/Profit/Tax at <code>0%</code> here unless preparing an all-inclusive composite unit rate.
+  {% endif %}
+</div>
+
+<section class="panel">
+  <h2>1. Load standard civil engineering rate template</h2>
+  <p class="muted small">Applies transparent resource coefficients using your project's Local Market &amp; SOR rates (editable below).</p>
+  <form method="post" class="mini-grid" style="align-items:end">
+    <input type="hidden" name="action" value="apply_template">
+    <label style="grid-column:span 2">Rate analysis template
+      <select name="template_key" required>
+        {% for key, tpl in templates.items() %}
+        <option value="{{ key }}" {% if ra and ra.template_key == key %}selected{% endif %}>{{ tpl.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Active rate basis
+      <select name="rate_source">
+        <option value="local" {% if not ra or ra.rate_source == 'local' %}selected{% endif %}>Local Market Rates</option>
+        <option value="sor" {% if ra and ra.rate_source == 'sor' %}selected{% endif %}>SOR Rates</option>
+      </select>
+    </label>
+    <div><button class="button primary" type="submit">{{ "Replace with template" if ra else "Apply template →" }}</button></div>
+  </form>
+</section>
+
+{% if ra and dual %}
+<div class="metrics">
+  <div class="metric">
+    <span>Direct cost (Mat + Lab + Equip)</span>
+    <strong>₹{{ "{:,.2f}".format(dual.active.direct_cost) }}</strong>
+    <small>Mat ₹{{ "{:,.2f}".format(dual.active.material_cost) }} · Lab ₹{{ "{:,.2f}".format(dual.active.labour_cost) }} · Eq ₹{{ "{:,.2f}".format(dual.active.equipment_cost) }}</small>
+  </div>
+  <div class="metric">
+    <span>Transport &amp; other charges</span>
+    <strong>₹{{ "{:,.2f}".format(dual.active.transport_cost + dual.active.other_charges) }}</strong>
+    <small>Tpt {{ ra.transport_pct }}% (Mat) · Other {{ ra.other_charges_pct }}% (Dir)</small>
+  </div>
+  <div class="metric accent">
+    <span>Local Market Rate ({{ item.unit }})</span>
+    <strong>₹{{ "{:,.2f}".format(dual.local.computed_unit_rate) }}</strong>
+    <small>{{ "ACTIVE IN BOQ" if ra.rate_source == 'local' else "Reference comparison" }}</small>
+  </div>
+  <div class="metric {{ 'accent' if ra.rate_source == 'sor' else '' }}">
+    <span>SOR Rate ({{ item.unit }})</span>
+    <strong>₹{{ "{:,.2f}".format(dual.sor.computed_unit_rate) }}</strong>
+    <small>Variance (Local − SOR): ₹{{ "{:,.2f}".format(dual.variance_local_minus_sor) }}</small>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <h2>2. Rate analysis breakup (per 1 {{ ra.basis_unit }})</h2>
+    <span class="badge">{{ ra.rate_source|upper }} ACTIVE</span>
+  </div>
+  <form method="post" class="stack">
+    <input type="hidden" name="action" value="save_analysis">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Resource</th>
+            <th>Type</th>
+            <th>Formula / Coefficient Basis</th>
+            <th>Unit</th>
+            <th class="num">Base Coeff</th>
+            <th class="num">Wastage (%)</th>
+            <th class="num">Eff. Coeff</th>
+            <th class="num">Local Rate (₹)</th>
+            <th class="num">SOR Rate (₹)</th>
+            <th class="num">Active Cost / {{ ra.basis_unit }}</th>
+            <th class="num">Total Qty ({{ "%.2f"|format(item.quantity) }} {{ item.unit }})</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for comp in ra.components %}
+          <tr>
+            <td><strong>{{ comp.resource_name }}</strong></td>
+            <td><span class="badge">{{ comp.resource_type }}</span></td>
+            <td><input name="formula_note_{{ comp.id }}" value="{{ comp.formula_note }}" style="min-width:210px"></td>
+            <td>{{ comp.unit }}</td>
+            <td><input type="number" name="base_coeff_{{ comp.id }}" min="0" step="0.0001" value="{{ comp.base_coefficient }}" style="width:95px"></td>
+            <td><input type="number" name="wastage_{{ comp.id }}" min="0" max="100" step="0.1" value="{{ comp.wastage_pct }}" style="width:80px"></td>
+            <td class="num"><strong>{{ "%.4f"|format(comp.effective_coefficient) }}</strong></td>
+            <td><input type="number" name="local_rate_{{ comp.id }}" min="0" step="0.01" value="{{ comp.local_rate }}" style="width:100px"></td>
+            <td><input type="number" name="sor_rate_{{ comp.id }}" min="0" step="0.01" value="{{ comp.sor_rate }}" style="width:100px"></td>
+            <td class="num"><strong>₹{{ "{:,.2f}".format(comp.active_amount) }}</strong></td>
+            <td class="num">{{ "%.3f"|format(item.quantity * comp.effective_coefficient) }} {{ comp.unit }}</td>
+            <td>
+              <button class="link danger" type="submit" formaction="{{ url_for('delete_rate_component', comp_id=comp.id) }}" formmethod="post">Delete</button>
+            </td>
+          </tr>
+          {% endfor %}
+          <tr class="summary-row">
+            <td colspan="9" class="num">A. Material cost (including wastage)</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.material_cost) }}</td>
+            <td colspan="2" class="small muted">SOR: ₹{{ "{:,.2f}".format(dual.sor.material_cost) }}</td>
+          </tr>
+          <tr class="summary-row">
+            <td colspan="9" class="num">B. Labour cost</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.labour_cost) }}</td>
+            <td colspan="2" class="small muted">SOR: ₹{{ "{:,.2f}".format(dual.sor.labour_cost) }}</td>
+          </tr>
+          <tr class="summary-row">
+            <td colspan="9" class="num">C. Equipment &amp; machinery cost</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.equipment_cost) }}</td>
+            <td colspan="2" class="small muted">SOR: ₹{{ "{:,.2f}".format(dual.sor.equipment_cost) }}</td>
+          </tr>
+          <tr class="summary-row">
+            <td colspan="9" class="num">D. Direct resource cost (A + B + C)</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.direct_cost) }}</td>
+            <td colspan="2" class="small muted">SOR: ₹{{ "{:,.2f}".format(dual.sor.direct_cost) }}</td>
+          </tr>
+          <tr>
+            <td colspan="9" class="num">E. Transportation ({{ ra.transport_pct }}% of Materials)</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.transport_cost) }}</td>
+            <td colspan="2"></td>
+          </tr>
+          <tr>
+            <td colspan="9" class="num">F. Other charges / water / T&amp;P ({{ ra.other_charges_pct }}% of Direct)</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.other_charges) }}</td>
+            <td colspan="2"></td>
+          </tr>
+          <tr>
+            <td colspan="9" class="num">G. Overheads ({{ ra.overhead_pct }}%) + Contractor profit ({{ ra.profit_pct }}%)</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.overheads + dual.active.contractor_profit) }}</td>
+            <td colspan="2"></td>
+          </tr>
+          <tr>
+            <td colspan="9" class="num">H. Item-level tax ({{ ra.tax_pct }}% on pre-tax rate)</td>
+            <td class="num">₹{{ "{:,.2f}".format(dual.active.tax_amount) }}</td>
+            <td colspan="2"></td>
+          </tr>
+          <tr class="summary-row">
+            <td colspan="9" class="num">Computed Unit Rate (₹ / {{ item.unit }})</td>
+            <td class="num"><strong>₹{{ "{:,.2f}".format(dual.active.computed_unit_rate) }}</strong></td>
+            <td colspan="2" class="small muted">SOR: ₹{{ "{:,.2f}".format(dual.sor.computed_unit_rate) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="breakdown-box">
+      <div class="mini-grid">
+        <label>Active rate source
+          <select name="rate_source">
+            <option value="local" {% if ra.rate_source == 'local' %}selected{% endif %}>Local Market Rates</option>
+            <option value="sor" {% if ra.rate_source == 'sor' %}selected{% endif %}>SOR Rates</option>
+          </select>
+        </label>
+        <label>Transportation (% on Material)
+          <input type="number" name="transport_pct" min="0" max="100" step="0.1" value="{{ ra.transport_pct }}">
+        </label>
+        <label>Other charges (% on Direct)
+          <input type="number" name="other_charges_pct" min="0" max="100" step="0.1" value="{{ ra.other_charges_pct }}">
+        </label>
+        <label>Overheads (%)
+          <input type="number" name="overhead_pct" min="0" max="100" step="0.1" value="{{ ra.overhead_pct }}">
+        </label>
+        <label>Contractor profit (%)
+          <input type="number" name="profit_pct" min="0" max="100" step="0.1" value="{{ ra.profit_pct }}">
+        </label>
+        <label>Applicable tax (%)
+          <input type="number" name="tax_pct" min="0" max="100" step="0.1" value="{{ ra.tax_pct }}">
+        </label>
+        <label style="grid-column:span 2">Analysis notes
+          <input name="notes" maxlength="250" value="{{ ra.notes or '' }}" placeholder="e.g. Verified with local quarry & cement dealer">
+        </label>
+      </div>
+      <label class="check-inline" style="margin-top:10px">
+        <input type="checkbox" name="sync_to_boq" value="1" {% if ra.sync_to_boq %}checked{% endif %}>
+        Automatically sync computed unit rate (₹{{ "{:,.2f}".format(dual.active.computed_unit_rate) }}) into BOQ item rate
+      </label>
+    </div>
+
+    <div><button class="button primary" type="submit">Save rate analysis &amp; recalculate BOQ</button></div>
+  </form>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>3. Add resource component (Material, Labour or Equipment)</h2>
+  <form method="post" class="stack">
+    <input type="hidden" name="action" value="add_component">
+    <div class="form-grid">
+      <label>Select from project library (or Custom)
+        <select name="catalog_resource_key" id="catalog-res-select">
+          {% for res in resource_rates %}
+          <option value="{{ res.resource_key }}">{{ res.resource_name }} ({{ res.resource_type }} · ₹{{ res.local_rate }}/{{ res.unit }})</option>
+          {% endfor %}
+          <option value="__custom__">— Enter Custom Resource —</option>
+        </select>
+      </label>
+      <label>Formula / basis note
+        <input name="formula_note" maxlength="200" placeholder="e.g. 1.54 / 7 / 0.0347">
+      </label>
+    </div>
+    <div class="mini-grid" id="custom-res-fields" style="display:none">
+      <label>Custom resource name<input name="custom_name" maxlength="120" placeholder="e.g. Waterproofing admixture"></label>
+      <label>Type
+        <select name="custom_type">
+          {% for rtype in resource_types %}
+          <option value="{{ rtype }}">{{ rtype }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Unit<input name="custom_unit" maxlength="20" placeholder="e.g. L"></label>
+    </div>
+    <div class="mini-grid">
+      <label>Base coefficient (per 1 {{ item.unit }})<input type="number" name="base_coefficient" min="0" step="0.0001" required></label>
+      <label>Wastage (%)<input type="number" name="wastage_pct" min="0" max="100" step="0.1" value="0"></label>
+      <label>Override Local Rate (optional)<input type="number" name="comp_local_rate" min="0" step="0.01" placeholder="Uses library rate"></label>
+      <label>Override SOR Rate (optional)<input type="number" name="comp_sor_rate" min="0" step="0.01" placeholder="Uses library rate"></label>
+    </div>
+    <div><button class="button" type="submit">+ Add component to rate analysis</button></div>
+  </form>
+</section>
+
+<script>
+(function () {
+  const sel = document.getElementById("catalog-res-select");
+  const customBox = document.getElementById("custom-res-fields");
+  function toggleCustom() {
+    customBox.style.display = sel.value === "__custom__" ? "" : "none";
+  }
+  sel.addEventListener("change", toggleCustom);
+  toggleCustom();
+})();
+</script>
+{% endblock %}

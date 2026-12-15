@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Edit item · BuildCost{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=item.project_id) }}">← Back to project</a>
+<h1>Edit estimate item</h1>
+<p class="muted">Update item details, rate, or measurement breakdown.</p>
+
+{% if has_mb %}
+<div class="note">
+  <strong>Measurement Book active:</strong> This item's quantity (<code>{{ "%.3f"|format(item.quantity) }} {{ item.unit }}</code>) is computed from {{ item.measurement_rows|length }} Measurement Book row(s).
+  You can edit description, category, unit, rate and notes here, or <a href="{{ url_for('item_measurements', item_id=item.id) }}">open its Measurement Book →</a> to edit dimensions and deductions.
+</div>
+{% endif %}
+
+{% set desc_val = form_data.get('description') if form_data is not none else item.description %}
+{% set type_val = form_data.get('item_type') if form_data is not none else item.item_type %}
+{% set cat_val = form_data.get('category') if form_data is not none else item.category %}
+{% set sec_val = form_data.get('work_section') if form_data is not none else item.work_section %}
+{% set unit_val = form_data.get('unit') if form_data is not none else item.unit %}
+{% set nos_val = form_data.get('nos') if form_data is not none else (item.nos if item.nos is not none else '') %}
+{% set len_val = form_data.get('length') if form_data is not none else (item.length if item.length is not none else '') %}
+{% set brd_val = form_data.get('breadth') if form_data is not none else (item.breadth if item.breadth is not none else '') %}
+{% set dep_val = form_data.get('depth') if form_data is not none else (item.depth if item.depth is not none else '') %}
+{% set qty_val = form_data.get('quantity') if form_data is not none else item.quantity %}
+{% set rate_val = form_data.get('rate') if form_data is not none else item.rate %}
+{% set notes_val = form_data.get('measurement_notes') if form_data is not none else (item.measurement_notes or '') %}
+
+<form method="post" class="panel stack" id="edit-item-form">
+  <label>Description
+    <input name="description" maxlength="200" value="{{ desc_val }}" required>
+  </label>
+  <div class="form-grid">
+    <label>Item type
+      {% if has_mb %}
+      <input value="{{ item.item_type }}" disabled>
+      {% else %}
+      <select name="item_type" id="edit-item-type">
+        {% for itype in item_types %}
+        <option value="{{ itype }}" {% if type_val == itype %}selected{% endif %}>{{ itype }}</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+    </label>
+    <label>Category
+      <select name="category">
+        {% if cat_val and cat_val not in categories %}
+        <option value="{{ cat_val }}" selected>{{ cat_val }}</option>
+        {% endif %}
+        {% for cat in categories %}
+        <option value="{{ cat }}" {% if cat_val == cat %}selected{% endif %}>{{ cat }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Work section
+      <select name="work_section">
+        {% for ws in work_sections %}
+        <option value="{{ ws }}" {% if sec_val == ws %}selected{% endif %}>{{ ws }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  {% if not has_mb %}
+  <div class="breakdown-box" id="edit-breakdown-box">
+    <span class="small muted"><strong>Optional measurement breakdown</strong> (leave blank to enter Quantity directly)</span>
+    <div class="mini-grid" style="margin-top:8px">
+      <label>Nos<input type="number" name="nos" min="0" step="0.01" value="{{ nos_val }}" class="dim-input"></label>
+      <label>Length<input type="number" name="length" min="0" step="0.001" value="{{ len_val }}" class="dim-input"></label>
+      <label>Breadth<input type="number" name="breadth" min="0" step="0.001" value="{{ brd_val }}" class="dim-input"></label>
+      <label>Depth/Ht<input type="number" name="depth" min="0" step="0.001" value="{{ dep_val }}" class="dim-input"></label>
+    </div>
+  </div>
+  {% endif %}
+  <div class="form-grid">
+    <label>Unit
+      <select name="unit" id="edit-unit">
+        {% if unit_val and unit_val not in units %}
+        <option value="{{ unit_val }}" selected>{{ unit_val }}</option>
+        {% endif %}
+        {% for u in units %}
+        <option value="{{ u }}" {% if unit_val == u %}selected{% endif %}>{{ u }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Quantity
+      {% if has_mb %}
+      <input value="{{ "%.4f"|format(item.quantity) }}" disabled>
+      {% else %}
+      <input type="number" name="quantity" id="edit-quantity" min="0" step="0.0001" value="{{ qty_val }}" required>
+      {% endif %}
+    </label>
+    <label>Rate (₹)
+      <input type="number" name="rate" min="0" step="0.01" value="{{ rate_val }}" required>
+    </label>
+    <label>Notes (optional)
+      <input name="measurement_notes" maxlength="250" value="{{ notes_val }}">
+    </label>
+  </div>
+  <div class="actions">
+    <button class="button primary" type="submit">Save item →</button>
+    <a class="button" href="{{ url_for('project_detail', project_id=item.project_id) }}">Cancel</a>
+  </div>
+</form>
+
+{% if not has_mb %}
+<script src="{{ url_for('static', filename='js/item_form.js') }}"></script>
+<script>
+  initItemForm("edit-item-form", "edit-item-type", "edit-quantity", "edit-breakdown-box", null);
+</script>
+{% endif %}
+{% endblock %}

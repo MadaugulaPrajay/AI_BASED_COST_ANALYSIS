@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}BuildCost{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="{{ url_for('index') }}">BuildCost <span>ESTIMATION SUITE</span></a>
+  <nav>
+    <a href="{{ url_for('index') }}">Projects</a>
+    <a href="{{ url_for('new_project') }}">New project</a>
+    <a href="{{ url_for('assistant_shortcut') }}">Chat with AI</a>
+  </nav>
+</header>
+<main class="container">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}{% for category, message in messages %}
+      <div class="flash {{ category }}">{{ message }}</div>
+    {% endfor %}{% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+<footer>Academic prototype · Verify measurements and rates before professional use</footer>
+</body>
+</html>

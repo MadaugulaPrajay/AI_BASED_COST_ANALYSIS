@@ -1,0 +1,241 @@
+total_built_up_area_m2,floors,location_cost_index,foundation_type,finish_grade,cement_price_index,steel_price_index,total_cost_inr
+886.72,6,1.037,Isolated Footing,Standard,1.166,1.212,21283886.73
+299.31,2,0.969,Pile Foundation,Premium,1.104,1.151,8763189.09
+480.06,4,0.986,Isolated Footing,Economy,1.06,1.022,8056107.05
+284.31,5,1.029,Isolated Footing,Economy,1.088,1.024,5217778.22
+1090.92,6,1.169,Isolated Footing,Standard,1.229,1.075,29385321.61
+371.13,2,0.978,Raft / Mat,Standard,0.955,1.13,7402407.48
+556.42,4,0.926,Raft / Mat,Standard,1.099,0.999,11113187.02
+380.25,3,1.038,Raft / Mat,Standard,1.017,0.851,8028376.67
+614.09,6,1.05,Isolated Footing,Premium,1.246,0.873,17110108.15
+643.44,4,0.976,Isolated Footing,Standard,1.16,1.233,13758627.0
+469.44,6,1.229,Isolated Footing,Standard,0.963,1.119,12228415.92
+273.88,4,0.855,Isolated Footing,Standard,1.091,1.076,4888073.4
+164.59,2,1.227,Raft / Mat,Standard,1.114,1.068,4392075.23
+532.94,6,1.09,Raft / Mat,Economy,1.096,1.011,11503337.96
+428.96,3,1.193,Isolated Footing,Standard,1.112,0.985,10275266.32
+73.61,1,0.962,Isolated Footing,Economy,1.072,0.943,1102469.66
+1096.63,6,0.992,Isolated Footing,Standard,0.897,1.115,24212778.66
+494.34,4,1.073,Pile Foundation,Standard,1.148,1.206,14298393.59
+477.07,3,1.187,Isolated Footing,Standard,1.092,1.014,12157731.53
+424.77,4,1.235,Isolated Footing,Economy,0.997,0.89,8671201.4
+101.22,1,1.084,Isolated Footing,Standard,0.901,1.166,1988509.29
+489.78,6,1.153,Isolated Footing,Standard,0.946,1.163,11356292.12
+194.98,1,0.862,Isolated Footing,Standard,0.933,0.984,2962307.32
+193.89,1,1.225,Isolated Footing,Premium,0.917,1.175,5577992.25
+477.68,3,1.19,Pile Foundation,Standard,1.101,1.146,14364723.63
+755.65,5,0.979,Isolated Footing,Standard,1.035,1.081,15585829.83
+186.25,1,0.921,Isolated Footing,Standard,1.16,1.111,3299079.37
+488.83,3,1.159,Raft / Mat,Economy,0.935,1.208,10423243.9
+269.9,2,0.955,Isolated Footing,Economy,0.963,0.958,4085922.1
+280.51,2,0.921,Isolated Footing,Standard,1.105,1.063,5149812.8
+415.12,3,1.24,Isolated Footing,Premium,0.856,0.931,12028888.72
+275.15,2,1.045,Isolated Footing,Standard,1.122,0.996,5667221.6
+768.79,4,1.247,Isolated Footing,Economy,0.86,1.048,16816760.9
+360.34,5,0.944,Pile Foundation,Economy,0.894,1.216,7699715.76
+638.62,6,1.224,Pile Foundation,Standard,1.245,1.052,19748730.78
+844.44,5,1.108,Isolated Footing,Standard,0.857,1.2,19859964.39
+190.98,1,1.25,Raft / Mat,Standard,1.087,0.854,4401312.82
+102.99,1,1.015,Raft / Mat,Economy,0.896,1.129,1776847.53
+975.47,6,1.243,Isolated Footing,Premium,1.017,0.991,32522401.56
+704.72,6,1.149,Isolated Footing,Economy,0.901,1.054,13638626.76
+622.06,6,0.854,Isolated Footing,Economy,0.978,1.077,9687350.61
+607.78,5,0.87,Isolated Footing,Premium,1.055,1.204,16200833.28
+225.88,2,1.06,Isolated Footing,Economy,1.187,1.181,4112667.91
+314.91,2,1.057,Raft / Mat,Standard,1.04,1.207,7369576.14
+548.57,3,1.009,Raft / Mat,Standard,1.011,1.181,11954777.31
+388.6,2,1.225,Pile Foundation,Premium,0.909,1.109,13179167.83
+658.69,5,0.931,Isolated Footing,Premium,0.91,1.141,15663679.82
+459.11,4,0.86,Raft / Mat,Standard,1.037,0.965,8683789.22
+316.81,4,1.161,Raft / Mat,Premium,1.002,1.199,11003784.3
+796.47,4,0.935,Isolated Footing,Economy,1.184,1.044,12614090.89
+1105.88,6,0.994,Isolated Footing,Standard,0.862,1.06,23948384.88
+62.03,1,1.024,Isolated Footing,Economy,1.222,1.089,1027301.88
+434.35,4,1.09,Isolated Footing,Standard,1.123,0.963,9982565.59
+723.14,5,1.092,Isolated Footing,Standard,1.008,0.864,15562790.6
+302.67,3,1.138,Isolated Footing,Standard,0.936,1.198,7119238.54
+619.8,4,1.008,Isolated Footing,Premium,1.075,0.883,15192878.22
+361.35,3,1.095,Raft / Mat,Standard,0.943,0.982,7983468.15
+190.07,1,1.202,Isolated Footing,Economy,0.883,1.223,3702960.01
+114.68,1,1.014,Raft / Mat,Standard,1.175,1.048,2463963.97
+166.43,2,1.152,Isolated Footing,Standard,1.091,1.235,4001890.67
+905.55,6,0.982,Isolated Footing,Premium,1.143,0.939,22754218.92
+354.3,2,1.078,Pile Foundation,Standard,0.942,0.903,8129628.61
+111.25,2,1.008,Isolated Footing,Standard,0.928,1.2,2297421.19
+874.44,5,1.181,Pile Foundation,Standard,1.186,0.942,26133238.96
+125.2,1,0.88,Pile Foundation,Economy,1.049,1.185,2124006.27
+283.16,2,1.062,Raft / Mat,Standard,1.18,1.167,6717870.24
+141.15,2,0.916,Pile Foundation,Standard,1.208,0.972,2877366.85
+291.15,3,1.004,Isolated Footing,Standard,1.169,1.016,5749313.94
+86.22,1,1.068,Pile Foundation,Standard,1.087,1.069,2178963.44
+953.04,6,1.215,Pile Foundation,Standard,0.991,1.12,31109328.4
+288.09,3,1.224,Raft / Mat,Premium,0.917,1.24,9856879.87
+474.87,6,1.066,Isolated Footing,Standard,1.088,1.081,11492838.31
+68.3,1,1.155,Isolated Footing,Economy,0.989,1.054,1314392.75
+914.38,5,0.891,Isolated Footing,Premium,1.091,1.192,22907787.72
+383.74,3,1.056,Pile Foundation,Standard,0.944,1.15,9899442.56
+250.46,2,1.241,Raft / Mat,Standard,1.224,1.137,6398419.73
+700.88,5,0.964,Isolated Footing,Standard,0.874,0.917,13122143.49
+613.83,4,0.861,Isolated Footing,Standard,1.013,1.086,10918716.67
+370.18,4,1.0,Isolated Footing,Standard,1.242,0.934,7757444.6
+456.44,6,1.16,Isolated Footing,Premium,0.877,1.063,14170313.81
+455.83,4,1.175,Isolated Footing,Premium,0.945,1.089,13963526.53
+746.14,4,0.887,Raft / Mat,Standard,1.194,1.094,15834271.04
+481.03,5,0.872,Raft / Mat,Premium,1.181,1.029,12197624.93
+792.39,5,0.965,Raft / Mat,Premium,0.991,0.959,21693958.09
+859.21,6,1.238,Pile Foundation,Standard,1.133,0.921,29088509.92
+1034.83,6,1.01,Isolated Footing,Economy,0.939,1.081,19224069.39
+847.41,5,0.902,Raft / Mat,Premium,1.051,1.032,22496493.15
+264.1,3,1.218,Pile Foundation,Premium,1.206,1.06,9665271.56
+395.01,4,1.246,Isolated Footing,Standard,1.221,1.231,10753843.16
+799.87,4,1.175,Raft / Mat,Standard,1.008,0.854,18823739.5
+267.26,4,0.884,Isolated Footing,Standard,1.16,1.086,5104847.88
+511.52,3,1.189,Isolated Footing,Standard,1.219,0.882,11659077.91
+350.89,3,1.15,Raft / Mat,Premium,1.065,1.14,11646534.03
+552.94,5,0.859,Pile Foundation,Standard,0.969,0.95,11302282.3
+650.37,5,1.003,Isolated Footing,Premium,0.856,1.218,17702918.29
+513.15,4,1.164,Raft / Mat,Standard,0.889,1.196,13545119.56
+199.31,1,1.152,Raft / Mat,Premium,1.138,1.095,6058430.54
+784.86,6,1.106,Isolated Footing,Economy,0.91,1.017,15558826.1
+1191.88,6,0.956,Raft / Mat,Standard,1.14,0.885,27227074.22
+652.42,5,1.182,Isolated Footing,Standard,1.195,1.128,17267921.01
+442.47,5,0.879,Isolated Footing,Premium,1.186,1.202,11017130.43
+1107.8,6,1.221,Isolated Footing,Standard,1.231,1.056,27803053.21
+187.04,3,1.083,Pile Foundation,Standard,1.092,1.045,4846648.21
+820.1,6,1.145,Isolated Footing,Premium,1.237,1.106,26129713.06
+405.63,3,0.965,Raft / Mat,Premium,1.242,0.858,10634815.39
+383.28,6,1.049,Isolated Footing,Economy,1.25,1.147,7700312.63
+363.15,4,0.964,Raft / Mat,Standard,1.164,1.006,8283504.17
+590.03,5,1.146,Raft / Mat,Premium,1.247,0.975,19020284.83
+191.09,2,0.852,Isolated Footing,Premium,1.172,0.954,4163920.99
+535.72,6,1.141,Isolated Footing,Premium,0.87,1.086,16770234.73
+734.34,4,0.979,Pile Foundation,Standard,1.01,0.932,16651624.97
+255.43,4,1.19,Isolated Footing,Standard,1.094,1.085,6180135.84
+82.9,1,1.128,Pile Foundation,Standard,1.006,1.183,2066523.74
+141.79,1,1.238,Isolated Footing,Standard,0.999,1.08,3286554.62
+104.66,1,1.003,Isolated Footing,Standard,0.896,1.081,1811334.29
+367.23,5,1.16,Isolated Footing,Economy,1.073,1.162,7090417.32
+205.14,3,1.082,Isolated Footing,Economy,1.156,0.938,3877149.95
+485.07,4,1.122,Raft / Mat,Premium,0.935,0.942,14176461.64
+796.16,5,1.069,Isolated Footing,Standard,1.002,1.193,17594631.67
+511.27,3,1.247,Raft / Mat,Standard,1.157,1.103,14654917.43
+651.27,6,0.884,Pile Foundation,Economy,1.214,0.992,13622826.0
+222.14,3,0.947,Raft / Mat,Standard,1.026,0.93,4372415.41
+281.62,2,1.164,Isolated Footing,Standard,1.216,1.212,7118402.53
+922.83,6,0.88,Isolated Footing,Standard,1.027,0.973,16698971.1
+373.93,2,0.933,Raft / Mat,Standard,1.143,1.012,7512342.83
+296.87,2,1.235,Raft / Mat,Economy,0.862,0.935,5706523.38
+966.28,5,0.956,Isolated Footing,Economy,0.972,1.068,16023125.55
+67.89,1,1.149,Pile Foundation,Economy,0.939,1.152,1431447.59
+371.88,6,1.243,Raft / Mat,Standard,0.913,1.214,10953873.31
+102.58,1,1.166,Raft / Mat,Economy,1.07,0.99,1937249.55
+492.98,5,1.113,Pile Foundation,Standard,1.074,0.898,13235415.1
+341.66,2,0.904,Pile Foundation,Premium,1.106,0.971,9178006.33
+971.18,6,0.907,Isolated Footing,Premium,0.943,0.953,24351138.79
+857.54,5,0.889,Raft / Mat,Standard,1.134,0.912,16267738.13
+872.66,5,0.854,Raft / Mat,Standard,1.001,1.202,17531576.2
+132.42,1,1.097,Isolated Footing,Standard,1.23,1.011,2626723.18
+134.17,1,0.948,Isolated Footing,Standard,0.861,1.246,2505045.64
+188.03,2,1.092,Isolated Footing,Standard,1.187,1.173,4180659.77
+752.2,5,0.964,Pile Foundation,Standard,1.075,1.154,18512696.51
+121.98,1,1.075,Isolated Footing,Premium,1.208,0.872,2928570.57
+280.13,2,0.978,Isolated Footing,Standard,1.126,0.909,5415536.47
+1056.24,6,1.183,Raft / Mat,Premium,1.125,1.185,37459668.66
+275.15,4,1.087,Isolated Footing,Premium,0.926,1.177,8155206.6
+70.46,1,0.998,Isolated Footing,Economy,0.909,1.24,1168721.13
+252.5,4,0.874,Isolated Footing,Standard,0.969,0.915,4367046.42
+766.41,4,0.998,Isolated Footing,Standard,0.92,0.976,14502694.33
+695.42,4,0.872,Isolated Footing,Premium,0.986,1.201,16291462.48
+147.96,1,0.994,Isolated Footing,Standard,0.932,1.202,2805228.43
+775.18,5,1.141,Isolated Footing,Economy,1.021,1.051,15996008.75
+462.63,3,0.872,Pile Foundation,Economy,0.943,0.886,7254990.25
+604.34,4,1.047,Raft / Mat,Premium,1.074,1.167,17833121.81
+355.59,6,1.084,Raft / Mat,Standard,0.971,0.957,8754900.09
+149.92,2,1.148,Raft / Mat,Standard,1.009,0.98,3434643.53
+723.65,6,1.121,Raft / Mat,Premium,1.123,0.882,22972172.12
+293.04,5,1.031,Isolated Footing,Economy,0.868,0.857,5072754.66
+764.3,4,0.981,Pile Foundation,Economy,1.092,1.062,15310729.48
+334.6,3,1.116,Isolated Footing,Premium,1.064,0.882,8935304.32
+447.29,6,1.148,Isolated Footing,Standard,1.094,0.999,11529651.35
+447.1,3,0.911,Isolated Footing,Standard,1.131,0.883,8006653.52
+850.73,5,1.003,Isolated Footing,Economy,0.884,1.018,14294979.69
+605.36,4,0.939,Raft / Mat,Economy,1.148,0.975,10356360.36
+1161.17,6,1.246,Isolated Footing,Economy,0.875,0.959,24580454.14
+917.06,5,0.973,Isolated Footing,Premium,1.154,0.979,24071872.01
+272.43,2,1.139,Isolated Footing,Premium,0.889,1.085,8009753.13
+501.94,3,1.007,Isolated Footing,Standard,0.926,1.028,10706328.3
+333.53,2,1.176,Pile Foundation,Standard,1.216,1.208,9196887.38
+107.88,1,1.148,Isolated Footing,Economy,1.194,1.108,2036068.37
+173.92,1,1.056,Isolated Footing,Standard,1.066,1.241,3526764.73
+346.42,3,0.895,Isolated Footing,Premium,1.012,1.174,8123355.99
+290.67,2,0.879,Isolated Footing,Standard,1.217,1.135,4969742.03
+123.01,2,1.107,Pile Foundation,Standard,1.152,1.002,3187423.56
+252.0,2,1.134,Isolated Footing,Standard,0.943,0.984,5391425.66
+431.21,5,1.092,Isolated Footing,Economy,1.159,1.116,8379470.37
+541.54,3,1.229,Pile Foundation,Premium,1.243,1.232,23916146.68
+379.77,2,0.975,Raft / Mat,Premium,1.098,0.965,9531680.29
+177.52,1,0.918,Pile Foundation,Standard,1.219,0.988,3657137.42
+961.76,6,1.222,Isolated Footing,Economy,1.235,1.085,22386674.38
+376.7,2,1.181,Pile Foundation,Standard,0.938,1.089,10022919.0
+228.32,4,0.953,Isolated Footing,Economy,1.001,1.03,3614218.39
+521.4,4,1.032,Isolated Footing,Economy,0.978,0.909,8834600.99
+176.88,2,0.952,Raft / Mat,Standard,1.003,1.163,3618055.09
+476.63,3,1.083,Isolated Footing,Premium,1.101,1.226,13246696.04
+929.04,5,0.976,Pile Foundation,Premium,0.94,1.101,27059541.21
+173.96,1,1.107,Raft / Mat,Standard,0.859,1.015,3707723.31
+298.98,3,1.034,Pile Foundation,Standard,1.122,1.203,7621806.28
+430.62,6,1.111,Isolated Footing,Standard,1.204,1.136,10191935.41
+552.69,4,1.174,Raft / Mat,Premium,1.142,0.883,17517515.49
+319.37,5,0.964,Isolated Footing,Standard,0.982,0.943,6699540.18
+488.49,4,1.108,Isolated Footing,Standard,0.987,1.195,11469518.96
+63.81,1,1.038,Raft / Mat,Premium,1.053,1.236,1809115.0
+1073.97,6,1.208,Isolated Footing,Premium,1.113,0.907,35233530.17
+755.72,6,0.877,Isolated Footing,Economy,0.868,0.894,10631214.49
+451.61,3,1.105,Pile Foundation,Standard,1.223,1.111,11597515.07
+938.29,6,1.023,Isolated Footing,Economy,1.22,0.997,18270509.18
+194.19,3,1.073,Isolated Footing,Standard,1.007,1.17,4544651.94
+176.5,3,0.899,Pile Foundation,Standard,1.086,1.006,3999398.97
+423.35,3,1.036,Pile Foundation,Premium,1.178,0.876,12755160.51
+55.48,1,1.19,Isolated Footing,Standard,0.944,0.885,1132984.81
+729.77,6,1.16,Isolated Footing,Premium,1.174,0.859,23681903.87
+241.02,4,1.005,Isolated Footing,Premium,0.942,1.085,6627855.53
+518.34,3,0.877,Raft / Mat,Economy,1.114,0.877,8142470.98
+954.51,5,1.194,Isolated Footing,Economy,0.94,0.966,18796031.58
+306.55,3,0.87,Isolated Footing,Premium,1.122,1.155,7189648.49
+100.68,1,1.116,Pile Foundation,Premium,1.014,1.203,3104371.94
+820.09,6,0.963,Isolated Footing,Standard,1.101,0.86,17090619.08
+222.13,2,0.941,Raft / Mat,Economy,1.086,1.181,3760705.48
+175.89,2,0.959,Isolated Footing,Standard,1.131,1.039,3361260.74
+168.56,2,0.95,Raft / Mat,Economy,0.888,1.104,2720697.22
+80.93,1,1.103,Isolated Footing,Economy,1.129,0.851,1367832.93
+930.04,5,0.934,Isolated Footing,Standard,0.97,1.089,18422036.25
+292.75,3,1.118,Isolated Footing,Standard,1.201,1.224,6763159.51
+294.93,2,0.986,Isolated Footing,Premium,1.062,1.027,7497178.01
+542.4,3,1.117,Raft / Mat,Economy,0.977,1.038,10622212.98
+346.13,5,0.933,Pile Foundation,Economy,1.143,1.014,6807739.22
+323.55,2,1.23,Raft / Mat,Standard,1.237,1.171,9212765.21
+93.81,1,1.151,Pile Foundation,Standard,1.003,1.242,2405232.14
+389.02,2,1.098,Isolated Footing,Standard,1.249,1.222,8559596.83
+182.28,2,0.957,Isolated Footing,Economy,0.971,1.164,2912247.52
+705.03,4,1.024,Isolated Footing,Standard,0.871,0.859,13859110.75
+199.33,2,1.098,Isolated Footing,Premium,0.885,1.244,5303624.26
+327.6,4,0.968,Isolated Footing,Premium,0.967,0.949,8033189.1
+1098.99,6,1.068,Isolated Footing,Standard,1.102,1.041,26351910.33
+234.05,2,0.854,Isolated Footing,Premium,0.917,1.167,4894559.33
+279.84,3,1.08,Isolated Footing,Standard,1.175,1.025,6277941.82
+268.39,3,1.064,Raft / Mat,Premium,0.945,0.928,7901683.87
+226.6,2,0.925,Isolated Footing,Standard,0.973,1.221,4204319.88
+955.89,6,0.922,Isolated Footing,Standard,0.867,1.213,18841127.64
+142.63,1,0.952,Isolated Footing,Premium,0.922,1.018,3194304.91
+424.27,3,1.25,Raft / Mat,Standard,0.931,0.893,10821070.95
+162.05,1,1.157,Isolated Footing,Economy,1.079,1.052,2920748.72
+894.39,6,0.903,Isolated Footing,Economy,1.146,1.004,14704612.06
+338.73,3,1.021,Isolated Footing,Standard,1.249,1.151,7466713.0
+192.59,3,1.17,Raft / Mat,Standard,1.216,0.875,4767396.62
+943.1,5,1.014,Pile Foundation,Standard,1.024,1.173,22980357.93
+351.77,3,0.933,Pile Foundation,Premium,0.9,0.988,9149511.76
+116.84,2,0.851,Isolated Footing,Premium,1.043,0.92,2491416.21
+690.72,5,0.931,Isolated Footing,Premium,1.098,0.944,17055418.79
+124.66,1,0.935,Isolated Footing,Premium,1.074,1.141,2888918.25
+858.77,6,1.017,Isolated Footing,Premium,1.238,1.164,25316620.1
+282.1,2,0.95,Raft / Mat,Standard,0.908,1.243,5600976.75

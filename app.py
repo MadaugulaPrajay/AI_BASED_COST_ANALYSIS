@@ -1,0 +1,2985 @@
+from datetime import datetime, timezone
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from zipfile import BadZipFile
+
+from flask import Flask, flash, jsonify, redirect, render_template, request, send_file, url_for
+from flask_sqlalchemy import SQLAlchemy
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils.exceptions import InvalidFileException
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
+from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.utils import secure_filename
+
+from calculations import (
+    ALLOWED_BUILDING_TYPES,
+    ALLOWED_CATEGORIES,
+    ALLOWED_ITEM_TYPES,
+    ALLOWED_UNITS,
+    calculate_project_totals,
+    calculate_total_built_up_area,
+    compute_item_quantity,
+    format_measurement_breakdown,
+    normalize_item_type,
+    optional_float,
+    safe_float,
+    safe_int,
+    safe_percentage,
+)
+from quantity_engine import (
+    ACTIVITIES,
+    PAINTING_COEFFICIENTS,
+    calculate_brick_masonry,
+    calculate_doors_windows,
+    calculate_earthwork_excavation,
+    calculate_flooring,
+    calculate_painting,
+    calculate_pcc,
+    calculate_plastering,
+    calculate_rcc_beams,
+    calculate_rcc_columns,
+    calculate_rcc_footings,
+    calculate_rcc_slabs,
+    calculate_reinforcement,
+    calculate_site_clearance,
+)
+from rate_engine import (
+    ALLOWED_RATE_SOURCES,
+    ALLOWED_RESOURCE_TYPES,
+    DEMO_CATALOG_BY_KEY,
+    DEMO_RESOURCE_CATALOG,
+    RATE_TEMPLATES,
+    aggregate_project_resources,
+    compute_dual_rate_analysis,
+)
+from gemini_service import (
+    ENGINEERING_WARNING,
+    ask_construction_assistant,
+    extract_building_requirements,
+    load_gemini_config,
+)
+from demo_data import create_villa_parking_pool_demo
+from bbs_engine import (
+    ALLOWED_BAR_SHAPES,
+    ALLOWED_BBS_MEMBERS,
+    ALLOWED_WORK_SECTIONS,
+    build_abstract_estimate,
+    calculate_bbs_bar,
+    infer_work_section,
+    summarize_bbs,
+)
+from dxf_parser import (
+    DEFAULT_LAYER_MAPPING,
+    create_sample_dxf,
+    parse_dxf_file,
+)
+from forecasting_engine import (
+    FINISH_GRADES,
+    FOUNDATION_TYPES,
+    predict_project_cost,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+ALLOWED_EXTENSIONS = {"xlsx"}
+
+db = SQLAlchemy()
+
+
+@event.listens_for(Engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+    except Exception:
+        pass
+    finally:
+        cursor.close()
+
+
+class Project(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(160), nullable=False)
+    building_type = db.Column(db.String(80), default="Residential", nullable=False)
+    floors = db.Column(db.Integer, default=3, nullable=False)
+    location = db.Column(db.String(160), default="")
+    # Built-up area per floor in m2 (column name retained for backwards compatibility with v1 DBs).
+    built_up_area = db.Column(db.Float, default=0.0, nullable=False)
+    total_built_up_area = db.Column(db.Float, default=0.0, nullable=False)
+    contingency_pct = db.Column(db.Float, default=3.0, nullable=False)
+    overhead_pct = db.Column(db.Float, default=5.0, nullable=False)
+    contractor_profit_pct = db.Column(db.Float, default=10.0, nullable=False)
+    gst_pct = db.Column(db.Float, default=18.0, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = db.Column(
+        db.DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    @property
+    def area_per_floor(self) -> float:
+        return float(self.built_up_area or 0.0)
+
+    def sync_total_area(self) -> None:
+        self.total_built_up_area = calculate_total_built_up_area(self.built_up_area, self.floors)
+
+
+class EstimateItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
+    description = db.Column(db.String(200), nullable=False)
+    category = db.Column(db.String(80), default="General", nullable=False)
+    work_section = db.Column(db.String(40), default="Superstructure", nullable=False)
+    item_type = db.Column(db.String(30), default="Measured", nullable=False)
+    unit = db.Column(db.String(30), default="m3", nullable=False)
+    nos = db.Column(db.Float, nullable=True)
+    length = db.Column(db.Float, nullable=True)
+    breadth = db.Column(db.Float, nullable=True)
+    depth = db.Column(db.Float, nullable=True)
+    measurement_notes = db.Column(db.String(250), default="")
+    measurement_method = db.Column(db.String(60), default="Direct / Single", nullable=False)
+    formula_summary = db.Column(db.String(300), default="")
+    quantity = db.Column(db.Float, nullable=False)
+    rate = db.Column(db.Float, nullable=False)
+    amount = db.Column(db.Float, nullable=False)
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref("items", lazy=True, cascade="all, delete-orphan", order_by="EstimateItem.id"),
+    )
+    measurement_rows = db.relationship(
+        "MeasurementRow",
+        backref="item",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="MeasurementRow.id",
+    )
+    rate_analysis = db.relationship(
+        "RateAnalysis",
+        backref="item",
+        uselist=False,
+        lazy=True,
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def measurement_breakdown(self) -> str:
+        if self.measurement_rows:
+            return self.formula_summary or f"{len(self.measurement_rows)} MB row(s)"
+        return format_measurement_breakdown(self.nos, self.length, self.breadth, self.depth)
+
+
+class MeasurementRow(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    item_id = db.Column(db.Integer, db.ForeignKey("estimate_item.id"), nullable=False)
+    sub_description = db.Column(db.String(200), nullable=False)
+    method = db.Column(db.String(60), default="Standard (L×B×D)", nullable=False)
+    is_deduction = db.Column(db.Boolean, default=False, nullable=False)
+    nos = db.Column(db.Float, nullable=True)
+    length = db.Column(db.Float, nullable=True)
+    breadth = db.Column(db.Float, nullable=True)
+    depth = db.Column(db.Float, nullable=True)
+    multiplier = db.Column(db.Float, default=1.0, nullable=False)
+    formula_display = db.Column(db.String(240), default="", nullable=False)
+    computed_quantity = db.Column(db.Float, nullable=False)
+    unit = db.Column(db.String(30), default="m3", nullable=False)
+    is_rule = db.Column(db.String(200), default="")
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class ProjectResourceRate(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
+    resource_key = db.Column(db.String(60), nullable=False)
+    resource_name = db.Column(db.String(120), nullable=False)
+    resource_type = db.Column(db.String(30), nullable=False)
+    unit = db.Column(db.String(20), nullable=False)
+    local_rate = db.Column(db.Float, nullable=False, default=0.0)
+    sor_rate = db.Column(db.Float, nullable=False, default=0.0)
+    sor_reference = db.Column(db.String(140), default="Demo Placeholder (Enter Local/Official SOR)")
+    is_demo_rate = db.Column(db.Boolean, default=True, nullable=False)
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "resource_rates",
+            lazy=True,
+            cascade="all, delete-orphan",
+            order_by="ProjectResourceRate.id",
+        ),
+    )
+
+    __table_args__ = (
+        db.UniqueConstraint("project_id", "resource_key", name="uq_project_resource_key"),
+    )
+
+
+class RateAnalysis(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    item_id = db.Column(db.Integer, db.ForeignKey("estimate_item.id"), unique=True, nullable=False)
+    template_key = db.Column(db.String(60), default="custom", nullable=False)
+    template_name = db.Column(db.String(140), default="Custom Rate Analysis", nullable=False)
+    basis_unit = db.Column(db.String(30), default="m3", nullable=False)
+    rate_source = db.Column(db.String(20), default="local", nullable=False)
+    transport_pct = db.Column(db.Float, default=2.0, nullable=False)
+    other_charges_pct = db.Column(db.Float, default=1.5, nullable=False)
+    overhead_pct = db.Column(db.Float, default=0.0, nullable=False)
+    profit_pct = db.Column(db.Float, default=0.0, nullable=False)
+    tax_pct = db.Column(db.Float, default=0.0, nullable=False)
+    sync_to_boq = db.Column(db.Boolean, default=True, nullable=False)
+    notes = db.Column(db.String(250), default="")
+    material_cost = db.Column(db.Float, default=0.0, nullable=False)
+    labour_cost = db.Column(db.Float, default=0.0, nullable=False)
+    equipment_cost = db.Column(db.Float, default=0.0, nullable=False)
+    direct_cost = db.Column(db.Float, default=0.0, nullable=False)
+    transport_cost = db.Column(db.Float, default=0.0, nullable=False)
+    other_charges = db.Column(db.Float, default=0.0, nullable=False)
+    overheads = db.Column(db.Float, default=0.0, nullable=False)
+    contractor_profit = db.Column(db.Float, default=0.0, nullable=False)
+    tax_amount = db.Column(db.Float, default=0.0, nullable=False)
+    computed_unit_rate = db.Column(db.Float, default=0.0, nullable=False)
+
+    components = db.relationship(
+        "RateAnalysisComponent",
+        backref="rate_analysis",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="RateAnalysisComponent.id",
+    )
+
+
+class RateAnalysisComponent(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    rate_analysis_id = db.Column(db.Integer, db.ForeignKey("rate_analysis.id"), nullable=False)
+    resource_key = db.Column(db.String(60), nullable=False)
+    resource_name = db.Column(db.String(120), nullable=False)
+    resource_type = db.Column(db.String(30), nullable=False)
+    unit = db.Column(db.String(20), nullable=False)
+    formula_note = db.Column(db.String(200), default="")
+    base_coefficient = db.Column(db.Float, nullable=False)
+    wastage_pct = db.Column(db.Float, default=0.0, nullable=False)
+    effective_coefficient = db.Column(db.Float, nullable=False)
+    local_rate = db.Column(db.Float, nullable=False, default=0.0)
+    sor_rate = db.Column(db.Float, nullable=False, default=0.0)
+    active_amount = db.Column(db.Float, nullable=False, default=0.0)
+
+
+class AIInteractionLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
+    mode = db.Column(db.String(40), default="chat", nullable=False)
+    user_prompt = db.Column(db.Text, nullable=False)
+    assistant_response = db.Column(db.Text, nullable=False)
+    model_used = db.Column(db.String(80), default="", nullable=False)
+    tools_used = db.Column(db.Text, default="[]", nullable=False)
+    date_key = db.Column(db.String(10), nullable=False, index=True)
+    visible_in_chat = db.Column(db.Boolean, default=True, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "ai_logs",
+            lazy=True,
+            cascade="all, delete-orphan",
+            order_by="AIInteractionLog.id",
+        ),
+    )
+
+
+class BarBendingRow(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
+    bar_mark = db.Column(db.String(120), nullable=False)
+    member_type = db.Column(db.String(30), default="Beam", nullable=False)
+    shape = db.Column(db.String(40), default="straight_or_u_bar", nullable=False)
+    diameter_mm = db.Column(db.Float, nullable=False)
+    member_count = db.Column(db.Integer, default=1, nullable=False)
+    cover_mm = db.Column(db.Float, default=40.0, nullable=False)
+    spacing_mm = db.Column(db.Float, nullable=True)
+    dist_length_m = db.Column(db.Float, nullable=True)
+    bars_per_member = db.Column(db.Integer, nullable=False)
+    total_bars = db.Column(db.Integer, nullable=False)
+    member_length_m = db.Column(db.Float, nullable=False)
+    cutting_length_m = db.Column(db.Float, nullable=False)
+    total_length_m = db.Column(db.Float, nullable=False)
+    unit_weight_kg_per_m = db.Column(db.Float, nullable=False)
+    total_weight_kg = db.Column(db.Float, nullable=False)
+    formula_display = db.Column(db.String(260), default="", nullable=False)
+    assumptions = db.Column(db.String(260), default="", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "bbs_rows",
+            lazy=True,
+            cascade="all, delete-orphan",
+            order_by="BarBendingRow.id",
+        ),
+    )
+
+
+class DxfImportBatch(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
+    original_filename = db.Column(db.String(200), nullable=False)
+    stored_path = db.Column(db.String(300), nullable=False)
+    insunits_code = db.Column(db.Integer, default=0, nullable=False)
+    unit_label = db.Column(db.String(40), default="Unitless", nullable=False)
+    scale_to_m = db.Column(db.Float, default=1.0, nullable=False)
+    scale_note = db.Column(db.String(260), default="", nullable=False)
+    layers_found = db.Column(db.Text, default="[]", nullable=False)
+    unsupported_entities = db.Column(db.Text, default="{}", nullable=False)
+    warnings = db.Column(db.Text, default="[]", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "dxf_batches",
+            lazy=True,
+            cascade="all, delete-orphan",
+            order_by="DxfImportBatch.id.desc()",
+        ),
+    )
+    items = db.relationship(
+        "DxfExtractedItem",
+        backref="batch",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="DxfExtractedItem.id",
+    )
+
+
+class DxfExtractedItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    batch_id = db.Column(db.Integer, db.ForeignKey("dxf_import_batch.id"), nullable=False)
+    role = db.Column(db.String(30), nullable=False)
+    layer_name = db.Column(db.String(100), nullable=False)
+    entity_count = db.Column(db.Integer, default=0, nullable=False)
+    total_length_m = db.Column(db.Float, default=0.0, nullable=False)
+    total_area_m2 = db.Column(db.Float, default=0.0, nullable=False)
+    avg_length_m = db.Column(db.Float, nullable=True)
+    avg_width_m = db.Column(db.Float, nullable=True)
+    coordinates_preview = db.Column(db.String(300), default="", nullable=False)
+    suggested_activity = db.Column(db.String(60), nullable=False)
+    suggested_description = db.Column(db.String(200), nullable=False)
+    default_unit = db.Column(db.String(20), default="m3", nullable=False)
+    status = db.Column(db.String(20), default="pending", nullable=False)
+    linked_item_id = db.Column(db.Integer, nullable=True)
+
+
+def allowed_file(filename: str) -> bool:
+    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def project_totals(project: Project) -> dict:
+    return calculate_project_totals(project)
+
+
+def measurement_summary(item: EstimateItem) -> dict:
+    """Compute gross addition, deduction, and net quantity across an item's MB rows."""
+    rows = list(item.measurement_rows)
+    if not rows:
+        return {
+            "row_count": 0,
+            "gross": round(float(item.quantity or 0.0), 4),
+            "deduction": 0.0,
+            "net": round(float(item.quantity or 0.0), 4),
+        }
+    gross = round(sum(float(r.computed_quantity or 0.0) for r in rows if not r.is_deduction), 4)
+    ded = round(sum(abs(float(r.computed_quantity or 0.0)) for r in rows if r.is_deduction), 4)
+    net = round(gross - ded, 4)
+    return {"row_count": len(rows), "gross": gross, "deduction": ded, "net": net}
+
+
+def sync_item_from_measurement_rows(item: EstimateItem) -> None:
+    """Synchronize EstimateItem.quantity and amount from its MeasurementRow children."""
+    summary = measurement_summary(item)
+    if summary["row_count"] == 0:
+        item.measurement_method = "Direct / Single"
+        item.formula_summary = ""
+        item.amount = round(float(item.quantity or 0.0) * float(item.rate or 0.0), 2)
+        return
+
+    if summary["net"] < 0:
+        raise ValueError(
+            f"Total deductions ({summary['deduction']:.3f} {item.unit}) exceed gross quantity "
+            f"({summary['gross']:.3f} {item.unit})."
+        )
+    item.quantity = summary["net"]
+    item.amount = round(summary["net"] * float(item.rate or 0.0), 2)
+    item.measurement_method = "Measurement Book"
+    item.nos = None
+    item.length = None
+    item.breadth = None
+    item.depth = None
+    if summary["deduction"] > 0:
+        item.formula_summary = (
+            f"Gross {summary['gross']:.3f} − Ded {summary['deduction']:.3f} = {summary['net']:.3f} {item.unit}"
+        )
+    else:
+        item.formula_summary = f"{summary['row_count']} MB row(s) = {summary['net']:.3f} {item.unit}"
+
+
+def ensure_project_resource_rates(project: Project) -> dict[str, ProjectResourceRate]:
+    """Ensure the project has editable resource rate entries (seeded with clearly labelled demo rates)."""
+    rows = ProjectResourceRate.query.filter_by(project_id=project.id).all()
+    existing = {r.resource_key: r for r in rows}
+    created = False
+    for entry in DEMO_RESOURCE_CATALOG:
+        key = entry["resource_key"]
+        if key not in existing:
+            rec = ProjectResourceRate(
+                project_id=project.id,
+                resource_key=key,
+                resource_name=entry["resource_name"],
+                resource_type=entry["resource_type"],
+                unit=entry["unit"],
+                local_rate=entry["demo_local_rate"],
+                sor_rate=entry["demo_sor_rate"],
+                sor_reference=entry["sor_reference"],
+                is_demo_rate=True,
+            )
+            db.session.add(rec)
+            existing[key] = rec
+            created = True
+    if created:
+        db.session.flush()
+        db.session.expire(project, ["resource_rates"])
+    return existing
+
+
+def recalculate_rate_analysis(ra: RateAnalysis) -> dict:
+    """Recompute component effective quantities, costs, indirects, and sync BOQ item rate if enabled."""
+    comp_dicts = []
+    for comp in ra.components:
+        comp.effective_coefficient = round(
+            float(comp.base_coefficient or 0.0) * (1.0 + float(comp.wastage_pct or 0.0) / 100.0), 4
+        )
+        unit_rate = float(comp.sor_rate if ra.rate_source == "sor" else comp.local_rate)
+        comp.active_amount = round(comp.effective_coefficient * unit_rate, 2)
+        comp_dicts.append(
+            {
+                "resource_key": comp.resource_key,
+                "resource_name": comp.resource_name,
+                "resource_type": comp.resource_type,
+                "unit": comp.unit,
+                "base_coefficient": comp.base_coefficient,
+                "wastage_pct": comp.wastage_pct,
+                "local_rate": comp.local_rate,
+                "sor_rate": comp.sor_rate,
+                "formula_note": comp.formula_note,
+            }
+        )
+
+    dual = compute_dual_rate_analysis(
+        comp_dicts,
+        rate_source=ra.rate_source,
+        transport_pct=ra.transport_pct,
+        other_charges_pct=ra.other_charges_pct,
+        overhead_pct=ra.overhead_pct,
+        profit_pct=ra.profit_pct,
+        tax_pct=ra.tax_pct,
+    )
+    active = dual["active"]
+    ra.material_cost = active["material_cost"]
+    ra.labour_cost = active["labour_cost"]
+    ra.equipment_cost = active["equipment_cost"]
+    ra.direct_cost = active["direct_cost"]
+    ra.transport_cost = active["transport_cost"]
+    ra.other_charges = active["other_charges"]
+    ra.overheads = active["overheads"]
+    ra.contractor_profit = active["contractor_profit"]
+    ra.tax_amount = active["tax_amount"]
+    ra.computed_unit_rate = active["computed_unit_rate"]
+
+    if ra.sync_to_boq and ra.item is not None:
+        ra.item.rate = ra.computed_unit_rate
+        ra.item.amount = round(float(ra.item.quantity or 0.0) * float(ra.item.rate or 0.0), 2)
+
+    return dual
+
+
+def apply_rate_template_to_item(
+    item: EstimateItem,
+    template_key: str,
+    rate_source: str = "local",
+    overhead_pct: float = 0.0,
+    profit_pct: float = 0.0,
+    tax_pct: float = 0.0,
+) -> RateAnalysis:
+    """Create or replace an EstimateItem's RateAnalysis from a standard template using project resource rates."""
+    if template_key not in RATE_TEMPLATES:
+        raise ValueError("Selected rate analysis template was not found.")
+    if rate_source not in ALLOWED_RATE_SOURCES:
+        raise ValueError("Rate source must be 'local' or 'sor'.")
+
+    tpl = RATE_TEMPLATES[template_key]
+    resource_map = ensure_project_resource_rates(item.project)
+
+    if item.rate_analysis is None:
+        ra = RateAnalysis(item_id=item.id)
+        db.session.add(ra)
+        db.session.flush()
+    else:
+        ra = item.rate_analysis
+        for old_comp in list(ra.components):
+            db.session.delete(old_comp)
+        db.session.flush()
+
+    ra.template_key = template_key
+    ra.template_name = tpl["name"]
+    ra.basis_unit = tpl["unit"]
+    ra.rate_source = rate_source
+    ra.transport_pct = tpl["transport_pct"]
+    ra.other_charges_pct = tpl["other_charges_pct"]
+    ra.overhead_pct = overhead_pct
+    ra.profit_pct = profit_pct
+    ra.tax_pct = tax_pct
+    ra.sync_to_boq = True
+
+    for spec in tpl["components"]:
+        rkey = spec["resource_key"]
+        res = resource_map.get(rkey)
+        if res is None:
+            meta = DEMO_CATALOG_BY_KEY[rkey]
+            rname, rtype, runit = meta["resource_name"], meta["resource_type"], meta["unit"]
+            lrate, srate = meta["demo_local_rate"], meta["demo_sor_rate"]
+        else:
+            rname, rtype, runit = res.resource_name, res.resource_type, res.unit
+            lrate, srate = res.local_rate, res.sor_rate
+
+        base_c = float(spec["base_coefficient"])
+        wastage = float(spec["wastage_pct"])
+        eff_c = round(base_c * (1.0 + wastage / 100.0), 4)
+        db.session.add(
+            RateAnalysisComponent(
+                rate_analysis_id=ra.id,
+                resource_key=rkey,
+                resource_name=rname,
+                resource_type=rtype,
+                unit=runit,
+                formula_note=spec["formula_note"],
+                base_coefficient=base_c,
+                wastage_pct=wastage,
+                effective_coefficient=eff_c,
+                local_rate=lrate,
+                sor_rate=srate,
+                active_amount=round(eff_c * (srate if rate_source == "sor" else lrate), 2),
+            )
+        )
+
+    db.session.flush()
+    recalculate_rate_analysis(ra)
+    return ra
+
+
+def _migrate_table_columns(conn, table_name: str, migrations: dict[str, str]) -> None:
+    existing_cols = {
+        row[1] for row in conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
+    }
+    for col, ddl in migrations.items():
+        if col not in existing_cols:
+            conn.execute(text(ddl))
+
+
+def ensure_schema() -> None:
+    """Create missing tables and non-destructively migrate legacy SQLite databases."""
+    db.create_all()
+
+    with db.engine.begin() as conn:
+        _migrate_table_columns(
+            conn,
+            "project",
+            {
+                "total_built_up_area": "ALTER TABLE project ADD COLUMN total_built_up_area FLOAT",
+                "contingency_pct": "ALTER TABLE project ADD COLUMN contingency_pct FLOAT NOT NULL DEFAULT 3.0",
+                "overhead_pct": "ALTER TABLE project ADD COLUMN overhead_pct FLOAT NOT NULL DEFAULT 5.0",
+                "contractor_profit_pct": "ALTER TABLE project ADD COLUMN contractor_profit_pct FLOAT NOT NULL DEFAULT 0.0",
+                "gst_pct": "ALTER TABLE project ADD COLUMN gst_pct FLOAT NOT NULL DEFAULT 0.0",
+                "created_at": "ALTER TABLE project ADD COLUMN created_at DATETIME",
+                "updated_at": "ALTER TABLE project ADD COLUMN updated_at DATETIME",
+            },
+        )
+        conn.execute(
+            text(
+                "UPDATE project "
+                "SET total_built_up_area = ROUND(COALESCE(built_up_area, 0.0) * MAX(COALESCE(floors, 1), 1), 4) "
+                "WHERE total_built_up_area IS NULL"
+            )
+        )
+
+        _migrate_table_columns(
+            conn,
+            "estimate_item",
+            {
+                "work_section": "ALTER TABLE estimate_item ADD COLUMN work_section VARCHAR(40)",
+                "item_type": "ALTER TABLE estimate_item ADD COLUMN item_type VARCHAR(30) NOT NULL DEFAULT 'Measured'",
+                "nos": "ALTER TABLE estimate_item ADD COLUMN nos FLOAT",
+                "length": "ALTER TABLE estimate_item ADD COLUMN length FLOAT",
+                "breadth": "ALTER TABLE estimate_item ADD COLUMN breadth FLOAT",
+                "depth": "ALTER TABLE estimate_item ADD COLUMN depth FLOAT",
+                "measurement_notes": "ALTER TABLE estimate_item ADD COLUMN measurement_notes VARCHAR(250) DEFAULT ''",
+                "measurement_method": "ALTER TABLE estimate_item ADD COLUMN measurement_method VARCHAR(60) NOT NULL DEFAULT 'Direct / Single'",
+                "formula_summary": "ALTER TABLE estimate_item ADD COLUMN formula_summary VARCHAR(300) DEFAULT ''",
+            },
+        )
+        conn.execute(
+            text(
+                "UPDATE estimate_item SET item_type = 'Measured' "
+                "WHERE item_type IS NULL OR TRIM(item_type) = ''"
+            )
+        )
+        rows_need_sec = conn.execute(
+            text(
+                "SELECT id, category, description, item_type FROM estimate_item "
+                "WHERE work_section IS NULL OR TRIM(work_section) = ''"
+            )
+        ).fetchall()
+        for rid, rcat, rdesc, rtype in rows_need_sec:
+            inferred = infer_work_section(rcat or "", rdesc or "", rtype or "Measured")
+            conn.execute(
+                text("UPDATE estimate_item SET work_section = :sec WHERE id = :id"),
+                {"sec": inferred, "id": rid},
+            )
+
+        _migrate_table_columns(
+            conn,
+            "measurement_row",
+            {
+                "created_at": "ALTER TABLE measurement_row ADD COLUMN created_at DATETIME",
+            },
+        )
+
+
+def _extract_project_fields(form_data) -> dict:
+    name = (form_data.get("name") or "").strip()
+    if not name:
+        raise ValueError("Project name is required.")
+    if len(name) > 160:
+        raise ValueError("Project name must not exceed 160 characters.")
+
+    building_type = (form_data.get("building_type") or "Residential").strip()
+    if building_type not in ALLOWED_BUILDING_TYPES:
+        allowed = ", ".join(ALLOWED_BUILDING_TYPES)
+        raise ValueError(f"Building type must be one of: {allowed}.")
+
+    floors = safe_int(form_data.get("floors"), "Number of floors", min_value=1, max_value=200)
+    location = (form_data.get("location") or "").strip()
+    if len(location) > 160:
+        raise ValueError("Location must not exceed 160 characters.")
+
+    area_per_floor = safe_float(
+        form_data.get("built_up_area"),
+        "Built-up area per floor (m²)",
+        min_value=0.0,
+        max_value=1_000_000.0,
+    )
+    contingency_pct = safe_percentage(form_data.get("contingency_pct"), "Contingency (%)", default=3.0)
+    overhead_pct = safe_percentage(form_data.get("overhead_pct"), "Overheads (%)", default=5.0)
+    contractor_profit_pct = safe_percentage(
+        form_data.get("contractor_profit_pct"), "Contractor profit (%)", default=10.0
+    )
+    gst_pct = safe_percentage(form_data.get("gst_pct"), "GST (%)", default=18.0)
+
+    return {
+        "name": name,
+        "building_type": building_type,
+        "floors": floors,
+        "location": location,
+        "built_up_area": area_per_floor,
+        "total_built_up_area": calculate_total_built_up_area(area_per_floor, floors),
+        "contingency_pct": contingency_pct,
+        "overhead_pct": overhead_pct,
+        "contractor_profit_pct": contractor_profit_pct,
+        "gst_pct": gst_pct,
+    }
+
+
+def _extract_item_fields(form_data) -> dict:
+    description = (form_data.get("description") or "").strip()
+    if not description:
+        raise ValueError("Item description is required.")
+    if len(description) > 200:
+        raise ValueError("Item description must not exceed 200 characters.")
+
+    item_type = normalize_item_type(form_data.get("item_type"))
+    category = (form_data.get("category") or "General").strip() or "General"
+    if len(category) > 80:
+        raise ValueError("Category must not exceed 80 characters.")
+    raw_section = (form_data.get("work_section") or "").strip()
+    work_section = (
+        raw_section if raw_section in ALLOWED_WORK_SECTIONS else infer_work_section(category, description, item_type)
+    )
+
+    default_unit = "LS" if item_type == "Lump-Sum" else "m3"
+    unit = (form_data.get("unit") or default_unit).strip() or default_unit
+    if len(unit) > 30:
+        raise ValueError("Unit must not exceed 30 characters.")
+
+    measurement_notes = (form_data.get("measurement_notes") or "").strip()
+    if len(measurement_notes) > 250:
+        raise ValueError("Measurement notes must not exceed 250 characters.")
+
+    quantity, nos, length, breadth, depth = compute_item_quantity(
+        item_type=item_type,
+        direct_quantity=form_data.get("quantity"),
+        nos=form_data.get("nos"),
+        length=form_data.get("length"),
+        breadth=form_data.get("breadth"),
+        depth=form_data.get("depth"),
+    )
+    rate = safe_float(form_data.get("rate"), "Rate", min_value=0.0)
+    amount = round(quantity * rate, 2)
+
+    return {
+        "description": description,
+        "category": category,
+        "work_section": work_section,
+        "item_type": item_type,
+        "unit": unit,
+        "nos": nos,
+        "length": length,
+        "breadth": breadth,
+        "depth": depth,
+        "measurement_notes": measurement_notes,
+        "quantity": quantity,
+        "rate": rate,
+        "amount": amount,
+    }
+
+
+def _parse_openings_from_form(form_data) -> list[dict]:
+    labels = form_data.getlist("opening_label[]") if hasattr(form_data, "getlist") else []
+    nos_list = form_data.getlist("opening_nos[]") if hasattr(form_data, "getlist") else []
+    widths = form_data.getlist("opening_width[]") if hasattr(form_data, "getlist") else []
+    heights = form_data.getlist("opening_height[]") if hasattr(form_data, "getlist") else []
+    total = max(len(labels), len(nos_list), len(widths), len(heights))
+    openings = []
+    for idx in range(total):
+        openings.append(
+            {
+                "label": labels[idx] if idx < len(labels) else f"Opening #{idx + 1}",
+                "nos": nos_list[idx] if idx < len(nos_list) else "1",
+                "width": widths[idx] if idx < len(widths) else "",
+                "height": heights[idx] if idx < len(heights) else "",
+            }
+        )
+    return openings
+
+
+def _run_activity_from_form(activity_key: str, form_data) -> dict:
+    if activity_key not in ACTIVITIES:
+        raise ValueError("Unsupported construction activity selected.")
+
+    openings = _parse_openings_from_form(form_data)
+    g = form_data.get
+
+    if activity_key == "site_clearance":
+        return calculate_site_clearance(
+            nos=g("nos", "1"),
+            length=g("length"),
+            breadth=g("breadth"),
+            extra_margin=g("extra_margin", "0"),
+        )
+    if activity_key == "earthwork_excavation":
+        return calculate_earthwork_excavation(
+            g("method", "standard"),
+            nos=g("nos", "1"),
+            length=g("length"),
+            breadth=g("breadth"),
+            depth=g("depth"),
+            trench_width=g("trench_width"),
+            n_long=g("n_long", "0"),
+            long_cc=g("long_cc"),
+            n_short=g("n_short", "0"),
+            short_cc=g("short_cc"),
+            total_centre_length=g("total_centre_length"),
+            t_junctions=g("t_junctions", "0"),
+            cross_junctions=g("cross_junctions", "0"),
+        )
+    if activity_key == "pcc":
+        return calculate_pcc(
+            g("method", "standard"),
+            nos=g("nos", "1"),
+            length=g("length"),
+            breadth=g("breadth"),
+            thickness=g("thickness"),
+            trench_width=g("trench_width"),
+            n_long=g("n_long", "0"),
+            long_cc=g("long_cc"),
+            n_short=g("n_short", "0"),
+            short_cc=g("short_cc"),
+            total_centre_length=g("total_centre_length"),
+            t_junctions=g("t_junctions", "0"),
+            cross_junctions=g("cross_junctions", "0"),
+        )
+    if activity_key == "rcc_footings":
+        return calculate_rcc_footings(
+            g("mode", "rectangular"),
+            nos=g("nos", "1"),
+            length=g("length"),
+            breadth=g("breadth"),
+            depth=g("depth"),
+            top_length=g("top_length"),
+            top_breadth=g("top_breadth"),
+            slope_depth=g("slope_depth"),
+        )
+    if activity_key == "rcc_columns":
+        return calculate_rcc_columns(
+            g("shape", "rectangular"),
+            nos=g("nos", "1"),
+            breadth=g("breadth"),
+            depth=g("depth"),
+            height=g("height"),
+            diameter=g("diameter"),
+        )
+    if activity_key == "rcc_beams":
+        return calculate_rcc_beams(
+            nos=g("nos", "1"),
+            clear_span=g("clear_span"),
+            breadth=g("breadth"),
+            rib_depth=g("rib_depth"),
+        )
+    if activity_key == "rcc_slabs":
+        return calculate_rcc_slabs(
+            nos=g("nos", "1"),
+            length=g("length"),
+            breadth=g("breadth"),
+            thickness=g("thickness"),
+            cutouts=openings,
+        )
+    if activity_key == "reinforcement":
+        return calculate_reinforcement(
+            g("mode", "bar_length"),
+            nos=g("nos", "1"),
+            diameter_mm=g("diameter_mm"),
+            bar_length_m=g("bar_length_m"),
+            rcc_volume_m3=g("rcc_volume_m3"),
+            steel_kg_per_m3=g("steel_kg_per_m3"),
+        )
+    if activity_key == "brick_masonry":
+        return calculate_brick_masonry(
+            g("method", "standard"),
+            nos=g("nos", "1"),
+            length=g("length"),
+            wall_thickness=g("wall_thickness"),
+            height=g("height"),
+            n_long=g("n_long", "0"),
+            long_cc=g("long_cc"),
+            n_short=g("n_short", "0"),
+            short_cc=g("short_cc"),
+            total_centre_length=g("total_centre_length"),
+            t_junctions=g("t_junctions", "0"),
+            cross_junctions=g("cross_junctions", "0"),
+            openings=openings,
+        )
+    if activity_key == "plastering":
+        return calculate_plastering(
+            wall_nos=g("wall_nos", "1"),
+            wall_length=g("wall_length"),
+            wall_height=g("wall_height"),
+            faces=g("faces", "2"),
+            ceiling_nos=g("ceiling_nos", "0"),
+            ceiling_length=g("ceiling_length"),
+            ceiling_breadth=g("ceiling_breadth"),
+            deduction_mode=g("deduction_mode", "is1200"),
+            reveal_width=g("reveal_width", "0"),
+            frame_full_wall=bool(g("frame_full_wall")),
+            openings=openings,
+        )
+    if activity_key == "flooring":
+        return calculate_flooring(
+            g("mode", "floor_area"),
+            nos=g("nos", "1"),
+            length=g("length"),
+            breadth=g("breadth"),
+            deduct_area=g("deduct_area", "0"),
+            door_deduction_width=g("door_deduction_width", "0"),
+            skirting_height=g("skirting_height"),
+        )
+    if activity_key == "painting":
+        return calculate_painting(
+            g("mode", "wall_ceiling"),
+            nos=g("nos", "1"),
+            length=g("length"),
+            height=g("height"),
+            faces=g("faces", "1"),
+            factor=g("factor", "1.0"),
+            deduction_mode=g("deduction_mode", "is1200"),
+            openings=openings,
+        )
+    return calculate_doors_windows(
+        g("mode", "shutter_area"),
+        nos=g("nos", "1"),
+        width=g("width"),
+        height=g("height"),
+        frame_width=g("frame_width"),
+        frame_thickness=g("frame_thickness"),
+        horn_allowance=g("horn_allowance", "0"),
+        include_sill=bool(g("include_sill")),
+    )
+
+
+def _parse_excel_header(header_row) -> dict[str, int]:
+    aliases = {
+        "description": "description",
+        "item description": "description",
+        "particulars": "description",
+        "category": "category",
+        "item type": "item_type",
+        "type": "item_type",
+        "unit": "unit",
+        "nos": "nos",
+        "no": "nos",
+        "no.": "nos",
+        "length": "length",
+        "l": "length",
+        "breadth": "breadth",
+        "width": "breadth",
+        "b": "breadth",
+        "depth": "depth",
+        "height": "depth",
+        "d": "depth",
+        "quantity": "quantity",
+        "qty": "quantity",
+        "rate": "rate",
+        "rate (inr)": "rate",
+        "measurement notes": "measurement_notes",
+        "notes": "measurement_notes",
+    }
+    col_map: dict[str, int] = {}
+    for idx, cell_value in enumerate(header_row or []):
+        if cell_value is None:
+            continue
+        normalized = str(cell_value).strip().lower()
+        canonical = aliases.get(normalized)
+        if canonical and canonical not in col_map:
+            col_map[canonical] = idx
+    return col_map
+
+
+def create_app(test_config: dict | None = None) -> Flask:
+    application = Flask(__name__)
+    upload_dir = BASE_DIR / "uploads"
+    application.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-development-key")
+    application.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///" + str(BASE_DIR / "construction.db")
+    application.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+    application.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+    application.config["UPLOAD_DIR"] = upload_dir
+
+    if test_config:
+        application.config.update(test_config)
+
+    Path(application.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
+    db.init_app(application)
+
+    with application.app_context():
+        ensure_schema()
+
+    def _get_gemini_runtime():
+        cfg = application.config.get("GEMINI_CONFIG") or load_gemini_config()
+        factory = application.config.get("GEMINI_CLIENT_FACTORY")
+        today_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        usage_today = AIInteractionLog.query.filter_by(date_key=today_key).count()
+        return cfg, factory, today_key, usage_today
+
+    @application.errorhandler(RequestEntityTooLarge)
+    def handle_file_too_large(_err):
+        flash("Uploaded file exceeds the 8 MB size limit.", "error")
+        return redirect(request.referrer or url_for("index"))
+
+    @application.route("/")
+    def index():
+        projects = Project.query.order_by(Project.id.desc()).all()
+        project_cards = [
+            {"project": project, "totals": project_totals(project)} for project in projects
+        ]
+        return render_template("index.html", project_cards=project_cards)
+
+    @application.route("/assistant")
+    def assistant_shortcut():
+        latest_project = Project.query.order_by(Project.id.desc()).first()
+        if not latest_project:
+            flash("Create a project or load the demo project first to chat with the AI Assistant.", "error")
+            return redirect(url_for("index"))
+        return redirect(url_for("ai_assistant", project_id=latest_project.id))
+
+    @application.route("/projects/demo", methods=["POST"])
+    def load_demo_project():
+        project = create_villa_parking_pool_demo(
+            db,
+            Project,
+            EstimateItem,
+            MeasurementRow,
+            sync_item_from_measurement_rows,
+            apply_rate_template_to_item,
+        )
+        flash(
+            f"Demo project '{project.name}' loaded with IS 1200 Measurement Book rows and Rate Analyses.",
+            "success",
+        )
+        return redirect(url_for("project_detail", project_id=project.id))
+
+    @application.route("/projects/new", methods=["GET", "POST"])
+    def new_project():
+        if request.method == "POST":
+            try:
+                fields = _extract_project_fields(request.form)
+                project = Project(**fields)
+                db.session.add(project)
+                db.session.commit()
+                flash("Project created. Add items manually, import Excel, or use the IS 1200 Quantity Engine.", "success")
+                return redirect(url_for("project_detail", project_id=project.id))
+            except (ValueError, KeyError) as exc:
+                flash(str(exc), "error")
+                return render_template(
+                    "project_form.html",
+                    project=None,
+                    form_data=request.form,
+                    building_types=ALLOWED_BUILDING_TYPES,
+                )
+        return render_template(
+            "project_form.html",
+            project=None,
+            form_data=None,
+            building_types=ALLOWED_BUILDING_TYPES,
+        )
+
+    @application.route("/projects/<int:project_id>/edit", methods=["GET", "POST"])
+    def edit_project(project_id):
+        project = db.get_or_404(Project, project_id)
+        if request.method == "POST":
+            try:
+                fields = _extract_project_fields(request.form)
+                for key, value in fields.items():
+                    setattr(project, key, value)
+                db.session.commit()
+                flash("Project details and cost settings updated.", "success")
+                return redirect(url_for("project_detail", project_id=project.id))
+            except (ValueError, KeyError) as exc:
+                flash(str(exc), "error")
+                return render_template(
+                    "project_form.html",
+                    project=project,
+                    form_data=request.form,
+                    building_types=ALLOWED_BUILDING_TYPES,
+                )
+        return render_template(
+            "project_form.html",
+            project=project,
+            form_data=None,
+            building_types=ALLOWED_BUILDING_TYPES,
+        )
+
+    @application.route("/projects/<int:project_id>/delete", methods=["POST"])
+    def delete_project(project_id):
+        project = db.get_or_404(Project, project_id)
+        project_name = project.name
+        db.session.delete(project)
+        db.session.commit()
+        flash(f"Project '{project_name}' and its estimate items were deleted.", "success")
+        return redirect(url_for("index"))
+
+    @application.route("/projects/<int:project_id>/settings", methods=["POST"])
+    def update_project_settings(project_id):
+        project = db.get_or_404(Project, project_id)
+        try:
+            project.contingency_pct = safe_percentage(
+                request.form.get("contingency_pct"), "Contingency (%)"
+            )
+            project.overhead_pct = safe_percentage(
+                request.form.get("overhead_pct"), "Overheads (%)"
+            )
+            project.contractor_profit_pct = safe_percentage(
+                request.form.get("contractor_profit_pct"), "Contractor profit (%)"
+            )
+            project.gst_pct = safe_percentage(request.form.get("gst_pct"), "GST (%)")
+            db.session.commit()
+            flash("Contingency, overheads, profit and GST settings updated.", "success")
+        except ValueError as exc:
+            flash(str(exc), "error")
+        return redirect(url_for("project_detail", project_id=project.id))
+
+    @application.route("/projects/<int:project_id>")
+    def project_detail(project_id):
+        project = db.get_or_404(Project, project_id)
+        totals = project_totals(project)
+        return render_template(
+            "project_detail.html",
+            project=project,
+            totals=totals,
+            item_types=ALLOWED_ITEM_TYPES,
+            categories=ALLOWED_CATEGORIES,
+            units=ALLOWED_UNITS,
+            work_sections=ALLOWED_WORK_SECTIONS,
+        )
+
+    @application.route("/projects/<int:project_id>/items", methods=["POST"])
+    def add_item(project_id):
+        project = db.get_or_404(Project, project_id)
+        try:
+            fields = _extract_item_fields(request.form)
+            item = EstimateItem(project_id=project.id, **fields)
+            db.session.add(item)
+            db.session.commit()
+            flash(f"{item.item_type} item added.", "success")
+        except ValueError as exc:
+            flash(str(exc), "error")
+        return redirect(url_for("project_detail", project_id=project.id))
+
+    @application.route("/items/<int:item_id>/edit", methods=["GET", "POST"])
+    def edit_item(item_id):
+        item = db.get_or_404(EstimateItem, item_id)
+        has_mb = len(item.measurement_rows) > 0
+        if request.method == "POST":
+            try:
+                if has_mb:
+                    description = (request.form.get("description") or "").strip()
+                    if not description:
+                        raise ValueError("Item description is required.")
+                    item.description = description[:200]
+                    item.category = (request.form.get("category") or "General").strip() or "General"
+                    raw_sec = (request.form.get("work_section") or "").strip()
+                    if raw_sec in ALLOWED_WORK_SECTIONS:
+                        item.work_section = raw_sec
+                    item.unit = (request.form.get("unit") or item.unit).strip() or item.unit
+                    item.rate = safe_float(request.form.get("rate"), "Rate", min_value=0.0)
+                    item.measurement_notes = (request.form.get("measurement_notes") or "").strip()[:250]
+                    if item.rate_analysis and item.rate_analysis.sync_to_boq and item.rate != item.rate_analysis.computed_unit_rate:
+                        item.rate_analysis.sync_to_boq = False
+                    sync_item_from_measurement_rows(item)
+                else:
+                    fields = _extract_item_fields(request.form)
+                    for key, value in fields.items():
+                        setattr(item, key, value)
+                    if item.rate_analysis and item.rate_analysis.sync_to_boq and item.rate != item.rate_analysis.computed_unit_rate:
+                        item.rate_analysis.sync_to_boq = False
+                db.session.commit()
+                flash("Estimate item updated.", "success")
+                return redirect(url_for("project_detail", project_id=item.project_id))
+            except ValueError as exc:
+                flash(str(exc), "error")
+                return render_template(
+                    "item_form.html",
+                    item=item,
+                    has_mb=has_mb,
+                    form_data=request.form,
+                    item_types=ALLOWED_ITEM_TYPES,
+                    categories=ALLOWED_CATEGORIES,
+                    units=ALLOWED_UNITS,
+                    work_sections=ALLOWED_WORK_SECTIONS,
+                )
+        return render_template(
+            "item_form.html",
+            item=item,
+            has_mb=has_mb,
+            form_data=None,
+            item_types=ALLOWED_ITEM_TYPES,
+            categories=ALLOWED_CATEGORIES,
+            units=ALLOWED_UNITS,
+            work_sections=ALLOWED_WORK_SECTIONS,
+        )
+
+    @application.route("/items/<int:item_id>/delete", methods=["POST"])
+    def delete_item(item_id):
+        item = db.get_or_404(EstimateItem, item_id)
+        project_id = item.project_id
+        db.session.delete(item)
+        db.session.commit()
+        flash("Item deleted.", "success")
+        return redirect(url_for("project_detail", project_id=project_id))
+
+    @application.route("/items/<int:item_id>/measurements")
+    def item_measurements(item_id):
+        item = db.get_or_404(EstimateItem, item_id)
+        summary = measurement_summary(item)
+        return render_template("measurement_book.html", item=item, summary=summary)
+
+    @application.route("/items/<int:item_id>/measurements/seed", methods=["POST"])
+    def seed_measurement_row(item_id):
+        item = db.get_or_404(EstimateItem, item_id)
+        if item.measurement_rows:
+            flash("Measurement Book already has rows for this item.", "error")
+            return redirect(url_for("item_measurements", item_id=item.id))
+
+        breakdown = format_measurement_breakdown(item.nos, item.length, item.breadth, item.depth)
+        formula = f"{breakdown} = {item.quantity:.3f} {item.unit}" if breakdown else f"{item.quantity:.3f} {item.unit}"
+        row = MeasurementRow(
+            item_id=item.id,
+            sub_description=item.measurement_notes or item.description,
+            method="Imported from item entry",
+            is_deduction=False,
+            nos=item.nos if item.nos is not None else 1.0,
+            length=item.length if item.length is not None else (item.quantity if not breakdown else None),
+            breadth=item.breadth,
+            depth=item.depth,
+            multiplier=1.0,
+            formula_display=formula,
+            computed_quantity=round(item.quantity, 4),
+            unit=item.unit,
+            is_rule="Initial single-entry measurement",
+        )
+        db.session.add(row)
+        db.session.flush()
+        sync_item_from_measurement_rows(item)
+        db.session.commit()
+        flash("Initial measurement converted into Measurement Book Row 1.", "success")
+        return redirect(url_for("item_measurements", item_id=item.id))
+
+    @application.route("/items/<int:item_id>/measurements/add", methods=["POST"])
+    def add_measurement_row(item_id):
+        item = db.get_or_404(EstimateItem, item_id)
+        if item.item_type != "Measured":
+            flash("Measurement Book rows can only be added to Measured items.", "error")
+            return redirect(url_for("item_measurements", item_id=item.id))
+
+        try:
+            sub_desc = (request.form.get("sub_description") or "").strip()
+            if not sub_desc:
+                raise ValueError("Sub-description is required for each Measurement Book row.")
+
+            is_deduction = (request.form.get("row_sign") or "add").strip().lower() == "deduct"
+            nos_val = optional_float(request.form.get("nos"), "Nos", min_value=0.0)
+            length_val = optional_float(request.form.get("length"), "Length", min_value=0.0)
+            breadth_val = optional_float(request.form.get("breadth"), "Breadth", min_value=0.0)
+            depth_val = optional_float(request.form.get("depth"), "Depth / Height", min_value=0.0)
+            multiplier = safe_float(
+                request.form.get("multiplier") if (request.form.get("multiplier") or "").strip() else "1.0",
+                "Factor / Multiplier",
+                min_value=0.0001,
+            )
+
+            if all(v is None for v in (nos_val, length_val, breadth_val, depth_val)):
+                raise ValueError("Enter at least Nos or one dimension (Length, Breadth, Depth).")
+
+            qty = nos_val if nos_val is not None else 1.0
+            for dim in (length_val, breadth_val, depth_val):
+                if dim is not None:
+                    qty *= dim
+            qty = round(qty * multiplier, 4)
+
+            factors = []
+            if nos_val is not None:
+                factors.append(f"{round(nos_val, 4):g}")
+            for dim in (length_val, breadth_val, depth_val):
+                if dim is not None:
+                    factors.append(f"{round(dim, 4):g}")
+            if multiplier != 1.0:
+                factors.append(f"{round(multiplier, 4):g}")
+            expr = " × ".join(factors)
+            signed_qty = -qty if is_deduction else qty
+            formula_display = (
+                f"- ({expr}) = -{qty:.3f} {item.unit}" if is_deduction else f"{expr} = {qty:.3f} {item.unit}"
+            )
+
+            method = (request.form.get("method") or "Standard (L×B×D)").strip()
+            is_rule = (request.form.get("is_rule") or "").strip()[:200]
+
+            row = MeasurementRow(
+                item_id=item.id,
+                sub_description=sub_desc[:200],
+                method="Deduction" if is_deduction and method == "Standard (L×B×D)" else method[:60],
+                is_deduction=is_deduction,
+                nos=nos_val,
+                length=length_val,
+                breadth=breadth_val,
+                depth=depth_val,
+                multiplier=multiplier,
+                formula_display=formula_display[:240],
+                computed_quantity=signed_qty,
+                unit=item.unit,
+                is_rule=is_rule,
+            )
+            db.session.add(row)
+            db.session.flush()
+            sync_item_from_measurement_rows(item)
+            db.session.commit()
+            flash("Measurement row saved and BOQ quantity updated.", "success")
+        except ValueError as exc:
+            db.session.rollback()
+            flash(str(exc), "error")
+        return redirect(url_for("item_measurements", item_id=item.id))
+
+    @application.route("/measurements/<int:row_id>/delete", methods=["POST"])
+    def delete_measurement_row(row_id):
+        row = db.get_or_404(MeasurementRow, row_id)
+        item = row.item
+        item_id = item.id
+        try:
+            db.session.delete(row)
+            db.session.flush()
+            sync_item_from_measurement_rows(item)
+            db.session.commit()
+            flash("Measurement row deleted and BOQ quantity updated.", "success")
+        except ValueError as exc:
+            db.session.rollback()
+            flash(f"Cannot delete row: {exc}", "error")
+        return redirect(url_for("item_measurements", item_id=item_id))
+
+    @application.route("/projects/<int:project_id>/estimator", methods=["GET", "POST"])
+    def quantity_estimator(project_id):
+        project = db.get_or_404(Project, project_id)
+        measured_items = [i for i in project.items if i.item_type == "Measured"]
+        active_activity = (request.values.get("activity") or "earthwork_excavation").strip()
+        if active_activity not in ACTIVITIES:
+            active_activity = "earthwork_excavation"
+
+        preview = None
+        form_data = None
+        submitted_openings = []
+
+        if request.method == "POST":
+            form_data = request.form
+            submitted_openings = [
+                op for op in _parse_openings_from_form(request.form)
+                if any(str(op.get(k, "")).strip() for k in ("width", "height"))
+                or (op.get("label") and not op["label"].startswith("Opening #"))
+            ]
+            action = (request.form.get("action") or "preview").strip()
+            try:
+                preview = _run_activity_from_form(active_activity, request.form)
+                if action == "save":
+                    target_item_id = (request.form.get("target_item_id") or "").strip()
+                    custom_desc = (request.form.get("boq_description") or "").strip()
+                    rate_raw = (request.form.get("rate") or "").strip()
+                    rate_val = safe_float(rate_raw if rate_raw != "" else "0", "Rate", min_value=0.0)
+
+                    if target_item_id:
+                        target_item = EstimateItem.query.filter_by(
+                            id=int(target_item_id), project_id=project.id, item_type="Measured"
+                        ).first()
+                        if not target_item:
+                            raise ValueError("Selected target BOQ item was not found in this project.")
+                        if target_item.unit != preview["unit"]:
+                            raise ValueError(
+                                f"Unit mismatch: target BOQ item uses '{target_item.unit}' while calculation produces '{preview['unit']}'. Create a new BOQ item instead."
+                            )
+                        item = target_item
+                        if rate_raw != "":
+                            item.rate = rate_val
+                    else:
+                        item_desc = custom_desc or preview["activity_name"]
+                        raw_sec = (request.form.get("work_section") or "").strip()
+                        sec = (
+                            raw_sec
+                            if raw_sec in ALLOWED_WORK_SECTIONS
+                            else infer_work_section(preview["category"], item_desc, "Measured")
+                        )
+                        item = EstimateItem(
+                            project_id=project.id,
+                            description=item_desc[:200],
+                            category=preview["category"],
+                            work_section=sec,
+                            item_type="Measured",
+                            unit=preview["unit"],
+                            measurement_notes=preview["is_code"][:250],
+                            quantity=0.0,
+                            rate=rate_val,
+                            amount=0.0,
+                        )
+                        db.session.add(item)
+                        db.session.flush()
+
+                    for row_dict in preview["rows"]:
+                        db.session.add(MeasurementRow(item_id=item.id, **row_dict))
+                    db.session.flush()
+                    sync_item_from_measurement_rows(item)
+                    db.session.commit()
+                    flash(
+                        f"Saved {len(preview['rows'])} measurement row(s) to '{item.description}' "
+                        f"(Net: {item.quantity:.3f} {item.unit}).",
+                        "success",
+                    )
+                    return redirect(url_for("item_measurements", item_id=item.id))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+
+        return render_template(
+            "quantity_estimator.html",
+            project=project,
+            activities=ACTIVITIES,
+            active_activity=active_activity,
+            measured_items=measured_items,
+            painting_coefficients=PAINTING_COEFFICIENTS,
+            preview=preview,
+            form_data=form_data,
+            submitted_openings=submitted_openings,
+        )
+
+    @application.route("/projects/<int:project_id>/resources", methods=["GET", "POST"])
+    def project_resources(project_id):
+        project = db.get_or_404(Project, project_id)
+        resource_map = ensure_project_resource_rates(project)
+        db.session.commit()
+
+        if request.method == "POST":
+            action = (request.form.get("action") or "save_rates").strip()
+            try:
+                if action in ("switch_local", "switch_sor"):
+                    new_source = "sor" if action == "switch_sor" else "local"
+                    updated_items = 0
+                    for item in project.items:
+                        if item.rate_analysis:
+                            item.rate_analysis.rate_source = new_source
+                            recalculate_rate_analysis(item.rate_analysis)
+                            updated_items += 1
+                    db.session.commit()
+                    label = "SOR rates" if new_source == "sor" else "Local Market rates"
+                    flash(f"Switched {updated_items} rate-analysed item(s) to {label}.", "success")
+                    return redirect(url_for("project_resources", project_id=project.id))
+
+                if action == "add_custom_resource":
+                    rname = (request.form.get("new_resource_name") or "").strip()
+                    if not rname:
+                        raise ValueError("Resource name is required.")
+                    rtype = (request.form.get("new_resource_type") or "Material").strip()
+                    if rtype not in ALLOWED_RESOURCE_TYPES:
+                        raise ValueError("Resource type must be Material, Labour, or Equipment.")
+                    runit = (request.form.get("new_resource_unit") or "unit").strip() or "unit"
+                    lrate = safe_float(request.form.get("new_local_rate"), "Local market rate", min_value=0.0)
+                    srate = safe_float(
+                        request.form.get("new_sor_rate") if (request.form.get("new_sor_rate") or "").strip() else "0",
+                        "SOR rate",
+                        min_value=0.0,
+                    )
+                    sor_ref = (request.form.get("new_sor_reference") or "").strip() or "User-defined rate"
+                    slug = "".join(ch if ch.isalnum() else "_" for ch in rname.lower()).strip("_")[:48] or "custom"
+                    rkey = slug
+                    suffix = 2
+                    while rkey in resource_map:
+                        rkey = f"{slug}_{suffix}"
+                        suffix += 1
+                    db.session.add(
+                        ProjectResourceRate(
+                            project_id=project.id,
+                            resource_key=rkey,
+                            resource_name=rname[:120],
+                            resource_type=rtype,
+                            unit=runit[:20],
+                            local_rate=lrate,
+                            sor_rate=srate,
+                            sor_reference=sor_ref[:140],
+                            is_demo_rate=False,
+                        )
+                    )
+                    db.session.commit()
+                    flash(f"Added custom resource '{rname}'.", "success")
+                    return redirect(url_for("project_resources", project_id=project.id))
+
+                # Default: save all editable project resource rates and cascade to RateAnalysis components
+                for res in project.resource_rates:
+                    l_raw = request.form.get(f"local_rate_{res.id}")
+                    s_raw = request.form.get(f"sor_rate_{res.id}")
+                    ref_raw = (request.form.get(f"sor_ref_{res.id}") or "").strip()
+                    new_local = safe_float(l_raw, f"{res.resource_name} local rate", min_value=0.0)
+                    new_sor = safe_float(s_raw, f"{res.resource_name} SOR rate", min_value=0.0)
+                    changed = (
+                        new_local != res.local_rate
+                        or new_sor != res.sor_rate
+                        or (ref_raw and ref_raw != res.sor_reference)
+                    )
+                    res.local_rate = new_local
+                    res.sor_rate = new_sor
+                    if ref_raw:
+                        res.sor_reference = ref_raw[:140]
+                    if changed:
+                        res.is_demo_rate = False
+
+                    for item in project.items:
+                        if item.rate_analysis:
+                            for comp in item.rate_analysis.components:
+                                if comp.resource_key == res.resource_key:
+                                    comp.local_rate = new_local
+                                    comp.sor_rate = new_sor
+
+                for item in project.items:
+                    if item.rate_analysis:
+                        recalculate_rate_analysis(item.rate_analysis)
+
+                db.session.commit()
+                flash("Project resource rates updated and all linked Rate Analyses & BOQ rates recalculated.", "success")
+                return redirect(url_for("project_resources", project_id=project.id))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+
+        aggregated = aggregate_project_resources(project.items)
+        return render_template(
+            "project_resources.html",
+            project=project,
+            resource_rates=project.resource_rates,
+            aggregated=aggregated,
+            resource_types=ALLOWED_RESOURCE_TYPES,
+        )
+
+    @application.route("/items/<int:item_id>/rate-analysis", methods=["GET", "POST"])
+    def item_rate_analysis(item_id):
+        item = db.get_or_404(EstimateItem, item_id)
+        project = item.project
+        resource_map = ensure_project_resource_rates(project)
+        db.session.commit()
+
+        if request.method == "POST":
+            action = (request.form.get("action") or "save_analysis").strip()
+            try:
+                if action == "apply_template":
+                    tpl_key = (request.form.get("template_key") or "").strip()
+                    source = (request.form.get("rate_source") or "local").strip()
+                    oh_pct = safe_percentage(request.form.get("overhead_pct"), "Overheads (%)", default=0.0)
+                    pr_pct = safe_percentage(request.form.get("profit_pct"), "Contractor profit (%)", default=0.0)
+                    tx_pct = safe_percentage(request.form.get("tax_pct"), "Tax (%)", default=0.0)
+                    ra = apply_rate_template_to_item(
+                        item,
+                        tpl_key,
+                        rate_source=source,
+                        overhead_pct=oh_pct,
+                        profit_pct=pr_pct,
+                        tax_pct=tx_pct,
+                    )
+                    db.session.commit()
+                    flash(
+                        f"Applied '{ra.template_name}'. Computed unit rate: ₹{ra.computed_unit_rate:,.2f} / {item.unit}.",
+                        "success",
+                    )
+                    return redirect(url_for("item_rate_analysis", item_id=item.id))
+
+                # Ensure RateAnalysis container exists for custom/manual editing
+                ra = item.rate_analysis
+                if ra is None:
+                    ra = RateAnalysis(
+                        item_id=item.id,
+                        template_key="custom",
+                        template_name=f"Custom Rate Analysis ({item.description[:60]})",
+                        basis_unit=item.unit,
+                    )
+                    db.session.add(ra)
+                    db.session.flush()
+
+                if action == "add_component":
+                    rkey_choice = (request.form.get("catalog_resource_key") or "").strip()
+                    if rkey_choice and rkey_choice != "__custom__":
+                        res = resource_map.get(rkey_choice)
+                        if res is None:
+                            raise ValueError("Selected resource was not found in project library.")
+                        rkey = res.resource_key
+                        rname = res.resource_name
+                        rtype = res.resource_type
+                        runit = res.unit
+                        default_local = res.local_rate
+                        default_sor = res.sor_rate
+                    else:
+                        rname = (request.form.get("custom_name") or "").strip()
+                        if not rname:
+                            raise ValueError("Resource name is required for custom component.")
+                        rtype = (request.form.get("custom_type") or "Material").strip()
+                        if rtype not in ALLOWED_RESOURCE_TYPES:
+                            raise ValueError("Resource type must be Material, Labour, or Equipment.")
+                        runit = (request.form.get("custom_unit") or "unit").strip() or "unit"
+                        rkey = "custom_" + ("".join(c if c.isalnum() else "_" for c in rname.lower()).strip("_")[:40] or "res")
+                        default_local = 0.0
+                        default_sor = 0.0
+
+                    base_c = safe_float(request.form.get("base_coefficient"), "Base coefficient", min_value=0.0)
+                    wastage = safe_percentage(request.form.get("wastage_pct"), "Wastage (%)", default=0.0)
+                    lrate = safe_float(
+                        request.form.get("comp_local_rate")
+                        if (request.form.get("comp_local_rate") or "").strip() != ""
+                        else str(default_local),
+                        "Local market rate",
+                        min_value=0.0,
+                    )
+                    srate = safe_float(
+                        request.form.get("comp_sor_rate")
+                        if (request.form.get("comp_sor_rate") or "").strip() != ""
+                        else str(default_sor),
+                        "SOR rate",
+                        min_value=0.0,
+                    )
+                    formula_note = (request.form.get("formula_note") or "").strip()[:200]
+                    eff_c = round(base_c * (1.0 + wastage / 100.0), 4)
+                    db.session.add(
+                        RateAnalysisComponent(
+                            rate_analysis_id=ra.id,
+                            resource_key=rkey,
+                            resource_name=rname[:120],
+                            resource_type=rtype,
+                            unit=runit[:20],
+                            formula_note=formula_note,
+                            base_coefficient=base_c,
+                            wastage_pct=wastage,
+                            effective_coefficient=eff_c,
+                            local_rate=lrate,
+                            sor_rate=srate,
+                            active_amount=round(eff_c * (srate if ra.rate_source == "sor" else lrate), 2),
+                        )
+                    )
+                    db.session.flush()
+                    recalculate_rate_analysis(ra)
+                    db.session.commit()
+                    flash(f"Added resource component '{rname}'.", "success")
+                    return redirect(url_for("item_rate_analysis", item_id=item.id))
+
+                # Save component table + indirect percentages + rate source
+                source = (request.form.get("rate_source") or "local").strip()
+                if source not in ALLOWED_RATE_SOURCES:
+                    raise ValueError("Rate source must be 'local' or 'sor'.")
+
+                ra.rate_source = source
+                ra.transport_pct = safe_percentage(request.form.get("transport_pct"), "Transportation (%)", default=0.0)
+                ra.other_charges_pct = safe_percentage(request.form.get("other_charges_pct"), "Other charges (%)", default=0.0)
+                ra.overhead_pct = safe_percentage(request.form.get("overhead_pct"), "Overheads (%)", default=0.0)
+                ra.profit_pct = safe_percentage(request.form.get("profit_pct"), "Contractor profit (%)", default=0.0)
+                ra.tax_pct = safe_percentage(request.form.get("tax_pct"), "Tax (%)", default=0.0)
+                ra.sync_to_boq = bool(request.form.get("sync_to_boq"))
+                ra.notes = (request.form.get("notes") or "").strip()[:250]
+
+                for comp in ra.components:
+                    comp.base_coefficient = safe_float(
+                        request.form.get(f"base_coeff_{comp.id}"),
+                        f"{comp.resource_name} base coefficient",
+                        min_value=0.0,
+                    )
+                    comp.wastage_pct = safe_percentage(
+                        request.form.get(f"wastage_{comp.id}"),
+                        f"{comp.resource_name} wastage (%)",
+                        default=0.0,
+                    )
+                    comp.local_rate = safe_float(
+                        request.form.get(f"local_rate_{comp.id}"),
+                        f"{comp.resource_name} local rate",
+                        min_value=0.0,
+                    )
+                    comp.sor_rate = safe_float(
+                        request.form.get(f"sor_rate_{comp.id}"),
+                        f"{comp.resource_name} SOR rate",
+                        min_value=0.0,
+                    )
+                    fnote = request.form.get(f"formula_note_{comp.id}")
+                    if fnote is not None:
+                        comp.formula_note = fnote.strip()[:200]
+
+                recalculate_rate_analysis(ra)
+                db.session.commit()
+                flash("Rate analysis saved and BOQ unit rate updated.", "success")
+                return redirect(url_for("item_rate_analysis", item_id=item.id))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+
+        dual = None
+        if item.rate_analysis:
+            dual = recalculate_rate_analysis(item.rate_analysis)
+
+        return render_template(
+            "rate_analysis.html",
+            item=item,
+            project=project,
+            ra=item.rate_analysis,
+            dual=dual,
+            templates=RATE_TEMPLATES,
+            resource_rates=project.resource_rates,
+            resource_types=ALLOWED_RESOURCE_TYPES,
+        )
+
+    @application.route("/rate-components/<int:comp_id>/delete", methods=["POST"])
+    def delete_rate_component(comp_id):
+        comp = db.get_or_404(RateAnalysisComponent, comp_id)
+        ra = comp.rate_analysis
+        item_id = ra.item_id
+        db.session.delete(comp)
+        db.session.flush()
+        recalculate_rate_analysis(ra)
+        db.session.commit()
+        flash("Resource component deleted and unit rate recalculated.", "success")
+        return redirect(url_for("item_rate_analysis", item_id=item_id))
+
+    @application.route("/projects/<int:project_id>/import", methods=["POST"])
+    def import_excel(project_id):
+        project = db.get_or_404(Project, project_id)
+        file = request.files.get("measurement_file")
+        if not file or not file.filename or not allowed_file(file.filename):
+            flash("Upload a valid .xlsx Excel file using the supplied template.", "error")
+            return redirect(url_for("project_detail", project_id=project.id))
+
+        safe_name = secure_filename(file.filename) or "import.xlsx"
+        path = Path(application.config["UPLOAD_DIR"]) / safe_name
+        file.save(path)
+        try:
+            workbook = load_workbook(path, data_only=True)
+            sheet = workbook.active
+            header_row = next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), None)
+            if not header_row:
+                raise ValueError("The Excel sheet is empty. Row 1 must contain column headings.")
+
+            col_map = _parse_excel_header(header_row)
+            has_dim_cols = any(k in col_map for k in ("nos", "length", "breadth", "depth"))
+            if "description" not in col_map or "rate" not in col_map or (
+                "quantity" not in col_map and not has_dim_cols
+            ):
+                raise ValueError(
+                    "Row 1 must include 'Description', 'Rate', and 'Quantity' (or dimension columns)."
+                )
+
+            def cell(row_vals, key, default=None):
+                idx = col_map.get(key)
+                if idx is None or idx >= len(row_vals):
+                    return default
+                return row_vals[idx]
+
+            rows_added = 0
+            for row_num, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), start=2):
+                if not row or all(v is None or str(v).strip() == "" for v in row):
+                    continue
+                try:
+                    row_payload = {
+                        "description": cell(row, "description", ""),
+                        "category": cell(row, "category", "General"),
+                        "item_type": cell(row, "item_type", "Measured"),
+                        "unit": cell(row, "unit", ""),
+                        "quantity": cell(row, "quantity", ""),
+                        "nos": cell(row, "nos", ""),
+                        "length": cell(row, "length", ""),
+                        "breadth": cell(row, "breadth", ""),
+                        "depth": cell(row, "depth", ""),
+                        "rate": cell(row, "rate", ""),
+                        "measurement_notes": cell(row, "measurement_notes", ""),
+                    }
+                    fields = _extract_item_fields(row_payload)
+                except ValueError as row_exc:
+                    raise ValueError(f"Row {row_num}: {row_exc}") from row_exc
+
+                db.session.add(EstimateItem(project_id=project.id, **fields))
+                rows_added += 1
+
+            if rows_added == 0:
+                raise ValueError("No valid measurement rows were found below row 1.")
+
+            db.session.commit()
+            flash(f"Imported {rows_added} estimate item(s).", "success")
+        except (BadZipFile, InvalidFileException):
+            db.session.rollback()
+            flash("Import failed: file is not a valid .xlsx Excel workbook.", "error")
+        except Exception as exc:
+            db.session.rollback()
+            flash(f"Import failed: {exc}", "error")
+        finally:
+            path.unlink(missing_ok=True)
+        return redirect(url_for("project_detail", project_id=project.id))
+
+    @application.route("/projects/<int:project_id>/export.xlsx")
+    def export_excel(project_id):
+        project = db.get_or_404(Project, project_id)
+        totals = project_totals(project)
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Detailed Estimate"
+
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill("solid", fgColor="183B56")
+        bold_font = Font(bold=True)
+
+        ws.append(["Project", project.name])
+        ws.append(["Building type", project.building_type])
+        ws.append(["Location", project.location or "Not specified"])
+        ws.append(["Floors", project.floors])
+        ws.append(["Area per floor (m2)", totals["area_per_floor"]])
+        ws.append(["Total built-up area (m2)", totals["total_built_up_area"]])
+        ws.append([])
+
+        headers = [
+            "S.No.",
+            "Description",
+            "Item Type",
+            "Category",
+            "Measurement Breakdown",
+            "Unit",
+            "Quantity",
+            "Rate (INR)",
+            "Amount (INR)",
+        ]
+        ws.append(headers)
+        header_row_idx = ws.max_row
+        for cell in ws[header_row_idx]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center")
+
+        for i, item in enumerate(project.items, 1):
+            ws.append(
+                [
+                    i,
+                    item.description,
+                    item.item_type,
+                    item.category,
+                    item.measurement_breakdown or "-",
+                    item.unit,
+                    item.quantity,
+                    item.rate,
+                    item.amount,
+                ]
+            )
+
+        ws.append([])
+        summary_rows = [
+            ("Measured items subtotal", totals["measured_total"]),
+            ("Provisional items subtotal", totals["provisional_total"]),
+            ("Lump-sum items subtotal", totals["lump_sum_total"]),
+            ("Direct items subtotal", totals["subtotal"]),
+            (f"Contingency ({totals['contingency_pct']:.2f}%)", totals["contingency"]),
+            (f"Overheads ({totals['overhead_pct']:.2f}%)", totals["overheads"]),
+            (f"Contractor profit ({totals['contractor_profit_pct']:.2f}%)", totals["contractor_profit"]),
+            ("Pre-tax estimated total", totals["pre_tax_total"]),
+            (f"GST ({totals['gst_pct']:.2f}%)", totals["gst_amount"]),
+            ("Grand total (INR)", totals["grand_total"]),
+            ("Cost per m2 (total built-up area)", totals["cost_per_sqm"]),
+        ]
+        for label, value in summary_rows:
+            ws.append(["", "", "", "", "", "", "", label, value])
+            if label in ("Direct items subtotal", "Pre-tax estimated total", "Grand total (INR)"):
+                ws.cell(row=ws.max_row, column=8).font = bold_font
+                ws.cell(row=ws.max_row, column=9).font = bold_font
+
+        widths = [8, 34, 14, 16, 30, 10, 12, 30, 16]
+        for idx, width in enumerate(widths, start=1):
+            col_letter = ws.cell(row=1, column=idx).column_letter
+            ws.column_dimensions[col_letter].width = width
+
+        # Sheet 2: Detailed Measurement Book
+        mb_ws = wb.create_sheet("Measurement Book")
+        mb_headers = [
+            "BOQ #",
+            "BOQ Item",
+            "Sub-Description",
+            "Method",
+            "Add / Deduct",
+            "Nos",
+            "Length",
+            "Breadth",
+            "Depth",
+            "Factor",
+            "Formula",
+            "Computed Qty",
+            "Unit",
+            "IS 1200 Rule",
+        ]
+        mb_ws.append(mb_headers)
+        for cell in mb_ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center")
+
+        for item_idx, item in enumerate(project.items, 1):
+            for row in item.measurement_rows:
+                mb_ws.append(
+                    [
+                        item_idx,
+                        item.description,
+                        row.sub_description,
+                        row.method,
+                        "Deduct" if row.is_deduction else "Add",
+                        row.nos,
+                        row.length,
+                        row.breadth,
+                        row.depth,
+                        row.multiplier,
+                        row.formula_display,
+                        row.computed_quantity,
+                        row.unit,
+                        row.is_rule,
+                    ]
+                )
+        mb_widths = [8, 28, 30, 22, 12, 8, 10, 10, 10, 10, 34, 14, 8, 38]
+        for idx, width in enumerate(mb_widths, start=1):
+            col_letter = mb_ws.cell(row=1, column=idx).column_letter
+            mb_ws.column_dimensions[col_letter].width = width
+
+        # Sheet 3: Rate Analysis Breakdown
+        ra_ws = wb.create_sheet("Rate Analysis")
+        ra_headers = [
+            "BOQ #",
+            "BOQ Item",
+            "Template / Method",
+            "Resource",
+            "Type",
+            "Formula / Note",
+            "Unit",
+            "Base Coeff",
+            "Wastage (%)",
+            "Effective Coeff",
+            "Local Rate (INR)",
+            "SOR Rate (INR)",
+            "Active Line Cost (INR)",
+            "Computed Unit Rate (INR)",
+        ]
+        ra_ws.append(ra_headers)
+        for cell in ra_ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center")
+
+        for item_idx, item in enumerate(project.items, 1):
+            ra = item.rate_analysis
+            if not ra:
+                continue
+            for comp in ra.components:
+                ra_ws.append(
+                    [
+                        item_idx,
+                        item.description,
+                        ra.template_name,
+                        comp.resource_name,
+                        comp.resource_type,
+                        comp.formula_note or "-",
+                        comp.unit,
+                        comp.base_coefficient,
+                        comp.wastage_pct,
+                        comp.effective_coefficient,
+                        comp.local_rate,
+                        comp.sor_rate,
+                        comp.active_amount,
+                        ra.computed_unit_rate,
+                    ]
+                )
+            ra_ws.append(
+                [
+                    item_idx,
+                    item.description,
+                    f"Indirects ({ra.rate_source.upper()})",
+                    "Transport + Other + Overheads + Profit + Tax",
+                    "Markup",
+                    f"T:{ra.transport_pct}% O:{ra.other_charges_pct}% OH:{ra.overhead_pct}% P:{ra.profit_pct}% Tax:{ra.tax_pct}%",
+                    item.unit,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    round(ra.transport_cost + ra.other_charges + ra.overheads + ra.contractor_profit + ra.tax_amount, 2),
+                    ra.computed_unit_rate,
+                ]
+            )
+        ra_widths = [8, 28, 28, 30, 12, 34, 10, 12, 12, 14, 16, 16, 18, 20]
+        for idx, width in enumerate(ra_widths, start=1):
+            col_letter = ra_ws.cell(row=1, column=idx).column_letter
+            ra_ws.column_dimensions[col_letter].width = width
+
+        # Sheet 4: Aggregated Total Material, Labour & Equipment Requirement Statement
+        res_ws = wb.create_sheet("Resource Statement")
+        res_headers = [
+            "Resource",
+            "Category",
+            "Unit",
+            "Total Required Quantity",
+            "Quantity (Tonnes if Steel)",
+            "Local Rate (INR)",
+            "Local Cost (INR)",
+            "SOR Rate (INR)",
+            "SOR Cost (INR)",
+        ]
+        res_ws.append(res_headers)
+        for cell in res_ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center")
+
+        agg = aggregate_project_resources(project.items)
+        for res_row in agg["resources"]:
+            res_ws.append(
+                [
+                    res_row["resource_name"],
+                    res_row["resource_type"],
+                    res_row["unit"],
+                    res_row["total_quantity"],
+                    res_row["tonnes"] if res_row["tonnes"] is not None else "-",
+                    res_row["local_rate"],
+                    res_row["local_cost"],
+                    res_row["sor_rate"],
+                    res_row["sor_cost"],
+                ]
+            )
+        res_ws.append([])
+        res_ws.append(["", "", "", "", "Direct Resource Total", "", agg["summary"]["local_direct_total"], "", agg["summary"]["sor_direct_total"]])
+        res_widths = [34, 14, 10, 22, 24, 16, 16, 16, 16]
+        for idx, width in enumerate(res_widths, start=1):
+            col_letter = res_ws.cell(row=1, column=idx).column_letter
+            res_ws.column_dimensions[col_letter].width = width
+
+        # Sheet 5 (when BBS rows exist): Bar Bending Schedule
+        if project.bbs_rows:
+            bbs_ws = wb.create_sheet("Bar Bending Schedule")
+            bbs_headers = [
+                "S.No.",
+                "Bar Mark",
+                "Member",
+                "Shape",
+                "Dia (mm)",
+                "Members",
+                "Bars/Member",
+                "Total Bars",
+                "Cutting Length (m)",
+                "Total Length (m)",
+                "Unit Wt (kg/m)",
+                "Total Wt (kg)",
+                "Formula",
+                "Assumptions",
+            ]
+            bbs_ws.append(bbs_headers)
+            for cell in bbs_ws[1]:
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = Alignment(horizontal="center")
+
+            for idx, r in enumerate(project.bbs_rows, 1):
+                bbs_ws.append(
+                    [
+                        idx,
+                        r.bar_mark,
+                        r.member_type,
+                        r.shape,
+                        r.diameter_mm,
+                        r.member_count,
+                        r.bars_per_member,
+                        r.total_bars,
+                        r.cutting_length_m,
+                        r.total_length_m,
+                        r.unit_weight_kg_per_m,
+                        r.total_weight_kg,
+                        r.formula_display,
+                        r.assumptions,
+                    ]
+                )
+            bbs_sum = summarize_bbs(project.bbs_rows)
+            bbs_ws.append([])
+            bbs_ws.append(["", "", "", "", "", "", "", "", "", "", "Total (kg)", bbs_sum["total_weight_kg"]])
+            bbs_ws.append(["", "", "", "", "", "", "", "", "", "", "Total (tonnes)", bbs_sum["total_weight_tonnes"]])
+            bbs_widths = [8, 24, 12, 20, 10, 10, 12, 12, 18, 16, 14, 14, 38, 42]
+            for idx, width in enumerate(bbs_widths, start=1):
+                col_letter = bbs_ws.cell(row=1, column=idx).column_letter
+                bbs_ws.column_dimensions[col_letter].width = width
+
+        output = BytesIO()
+        wb.save(output)
+        output.seek(0)
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name=f"project_{project.id}_estimate.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    @application.route("/projects/<int:project_id>/export.pdf")
+    def export_pdf(project_id):
+        project = db.get_or_404(Project, project_id)
+        totals = project_totals(project)
+        output = BytesIO()
+        doc = SimpleDocTemplate(
+            output, pagesize=landscape(A4), rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28
+        )
+        styles = getSampleStyleSheet()
+        story = [
+            Paragraph("Construction Cost Estimate & Measurement Book", styles["Title"]),
+            Paragraph(project.name, styles["Heading2"]),
+            Paragraph(
+                f"Type: {project.building_type} | Location: {project.location or 'Not specified'} | "
+                f"Floors: {project.floors} | Area/floor: {totals['area_per_floor']:.2f} m² | "
+                f"Total built-up area: {totals['total_built_up_area']:.2f} m² | "
+                f"Cost/m²: INR {totals['cost_per_sqm']:,.2f}",
+                styles["Normal"],
+            ),
+            Spacer(1, 12),
+        ]
+
+        data = [
+            ["S.No.", "Description", "Type", "Category", "Breakdown / Summary", "Unit", "Quantity", "Rate (INR)", "Amount (INR)"]
+        ]
+        for i, item in enumerate(project.items, 1):
+            data.append(
+                [
+                    str(i),
+                    Paragraph(item.description, styles["Normal"]),
+                    item.item_type,
+                    item.category,
+                    Paragraph(item.measurement_breakdown or "-", styles["Normal"]),
+                    item.unit,
+                    f"{item.quantity:.3f}",
+                    f"{item.rate:,.2f}",
+                    f"{item.amount:,.2f}",
+                ]
+            )
+
+        data.extend(
+            [
+                ["", "", "", "", "", "", "", "Measured items subtotal", f"{totals['measured_total']:,.2f}"],
+                ["", "", "", "", "", "", "", "Provisional items subtotal", f"{totals['provisional_total']:,.2f}"],
+                ["", "", "", "", "", "", "", "Lump-sum items subtotal", f"{totals['lump_sum_total']:,.2f}"],
+                ["", "", "", "", "", "", "", "Direct items subtotal", f"{totals['subtotal']:,.2f}"],
+                ["", "", "", "", "", "", "", f"Contingency ({totals['contingency_pct']:.2f}%)", f"{totals['contingency']:,.2f}"],
+                ["", "", "", "", "", "", "", f"Overheads ({totals['overhead_pct']:.2f}%)", f"{totals['overheads']:,.2f}"],
+                ["", "", "", "", "", "", "", f"Contractor profit ({totals['contractor_profit_pct']:.2f}%)", f"{totals['contractor_profit']:,.2f}"],
+                ["", "", "", "", "", "", "", "Pre-tax estimated total", f"{totals['pre_tax_total']:,.2f}"],
+                ["", "", "", "", "", "", "", f"GST ({totals['gst_pct']:.2f}%)", f"{totals['gst_amount']:,.2f}"],
+                ["", "", "", "", "", "", "", "Grand total (INR)", f"{totals['grand_total']:,.2f}"],
+                ["", "", "", "", "", "", "", "Cost / m² (total built-up area)", f"{totals['cost_per_sqm']:,.2f}"],
+            ]
+        )
+
+        col_widths = [32, 180, 62, 74, 125, 38, 55, 120, 95]
+        table = Table(data, colWidths=col_widths, repeatRows=1)
+        table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183B56")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("PADDING", (0, 0), (-1, -1), 5),
+                    ("ALIGN", (6, 1), (-1, -1), "RIGHT"),
+                    ("FONTNAME", (7, -2), (-1, -2), "Helvetica-Bold"),
+                ]
+            )
+        )
+        story.append(table)
+
+        mb_rows_present = any(item.measurement_rows for item in project.items)
+        if mb_rows_present:
+            story.append(Spacer(1, 16))
+            story.append(Paragraph("Detailed Measurement Book (IS 1200)", styles["Heading2"]))
+            mb_data = [["BOQ #", "Item / Sub-Description", "Method", "Formula", "Qty", "Unit", "Rule Reference"]]
+            for item_idx, item in enumerate(project.items, 1):
+                for row in item.measurement_rows:
+                    mb_data.append(
+                        [
+                            str(item_idx),
+                            Paragraph(f"<b>{item.description}</b><br/>{row.sub_description}", styles["Normal"]),
+                            row.method,
+                            Paragraph(row.formula_display, styles["Normal"]),
+                            f"{row.computed_quantity:.3f}",
+                            row.unit,
+                            Paragraph(row.is_rule or "-", styles["Normal"]),
+                        ]
+                    )
+            mb_table = Table(mb_data, colWidths=[34, 175, 95, 185, 52, 34, 206], repeatRows=1)
+            mb_table.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#247BA0")),
+                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                        ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                        ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("PADDING", (0, 0), (-1, -1), 4),
+                        ("ALIGN", (4, 1), (4, -1), "RIGHT"),
+                    ]
+                )
+            )
+            story.append(mb_table)
+
+        agg = aggregate_project_resources(project.items)
+        if agg["resources"]:
+            story.append(Spacer(1, 16))
+            story.append(Paragraph("Total Material, Labour & Equipment Requirement Statement", styles["Heading2"]))
+            res_data = [["Resource", "Type", "Unit", "Total Qty", "Local Rate", "Local Cost (INR)", "SOR Rate", "SOR Cost (INR)"]]
+            for r in agg["resources"]:
+                qty_label = f"{r['total_quantity']:,.3f}"
+                if r["tonnes"] is not None:
+                    qty_label += f" ({r['tonnes']:.3f} t)"
+                res_data.append(
+                    [
+                        Paragraph(r["resource_name"], styles["Normal"]),
+                        r["resource_type"],
+                        r["unit"],
+                        qty_label,
+                        f"{r['local_rate']:,.2f}",
+                        f"{r['local_cost']:,.2f}",
+                        f"{r['sor_rate']:,.2f}",
+                        f"{r['sor_cost']:,.2f}",
+                    ]
+                )
+            res_data.append(
+                [
+                    "",
+                    "",
+                    "",
+                    "Direct Total",
+                    "",
+                    f"{agg['summary']['local_direct_total']:,.2f}",
+                    "",
+                    f"{agg['summary']['sor_direct_total']:,.2f}",
+                ]
+            )
+            res_table = Table(res_data, colWidths=[200, 62, 42, 105, 80, 106, 80, 106], repeatRows=1)
+            res_table.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183B56")),
+                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                        ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                        ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("PADDING", (0, 0), (-1, -1), 4),
+                        ("ALIGN", (3, 1), (-1, -1), "RIGHT"),
+                        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+                    ]
+                )
+            )
+            story.append(res_table)
+
+        if project.bbs_rows:
+            bbs_sum = summarize_bbs(project.bbs_rows)
+            story.append(Spacer(1, 16))
+            story.append(
+                Paragraph(
+                    f"Bar Bending Schedule Summary (Total: {bbs_sum['total_weight_kg']:,.3f} kg / {bbs_sum['total_weight_tonnes']:.4f} t)",
+                    styles["Heading2"],
+                )
+            )
+            bbs_data = [["Bar Mark", "Member", "Dia (mm)", "Total Bars", "Cut Len (m)", "Total Len (m)", "Weight (kg)", "Formula"]]
+            for r in project.bbs_rows:
+                bbs_data.append(
+                    [
+                        Paragraph(r.bar_mark, styles["Normal"]),
+                        r.member_type,
+                        f"{r.diameter_mm:g}",
+                        str(r.total_bars),
+                        f"{r.cutting_length_m:.3f}",
+                        f"{r.total_length_m:.3f}",
+                        f"{r.total_weight_kg:.3f}",
+                        Paragraph(r.formula_display, styles["Normal"]),
+                    ]
+                )
+            bbs_table = Table(bbs_data, colWidths=[125, 65, 48, 56, 62, 68, 65, 292], repeatRows=1)
+            bbs_table.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183B56")),
+                        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                        ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                        ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("PADDING", (0, 0), (-1, -1), 4),
+                        ("ALIGN", (2, 1), (6, -1), "RIGHT"),
+                    ]
+                )
+            )
+            story.append(bbs_table)
+
+        story.append(Spacer(1, 12))
+        story.append(
+            Paragraph(
+                "Note: Measured quantities, provisional allowances, lump-sum items, markups and GST percentages are "
+                "project-configurable assumptions. Verify drawings, specifications and applicable SOR before procurement.",
+                styles["Italic"],
+            )
+        )
+        doc.build(story)
+        output.seek(0)
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name=f"project_{project.id}_estimate.pdf",
+            mimetype="application/pdf",
+        )
+
+    @application.route("/projects/<int:project_id>/forecast", methods=["GET", "POST"])
+    def forecast(project_id):
+        project = db.get_or_404(Project, project_id)
+        totals = project_totals(project)
+        # Transparent what-if rate sensitivity arithmetic on verified BOQ items
+        scenarios = []
+        for label, factor in (
+            ("Rates decrease by 5%", 0.95),
+            ("Current estimate", 1.00),
+            ("Rates increase by 5%", 1.05),
+            ("Rates increase by 10%", 1.10),
+        ):
+            scaled_grand = round(totals["grand_total"] * factor, 2)
+            scaled_per_sqm = (
+                round(scaled_grand / totals["total_built_up_area"], 2)
+                if totals["total_built_up_area"] > 0
+                else 0.0
+            )
+            scenarios.append({"label": label, "value": scaled_grand, "cost_per_sqm": scaled_per_sqm})
+
+        # Explainable scikit-learn early-stage cost forecasting (benchmark prototype)
+        default_area = totals["total_built_up_area"] if totals["total_built_up_area"] >= 10.0 else 120.0
+        form_vals = {
+            "total_built_up_area_m2": str(default_area),
+            "floors": str(project.floors),
+            "location_cost_index": "1.00",
+            "foundation_type": "Isolated Footing",
+            "finish_grade": "Standard",
+            "cement_price_index": "1.00",
+            "steel_price_index": "1.00",
+            "model_name": "",
+        }
+        if request.method == "POST":
+            for k in form_vals:
+                if request.form.get(k) is not None:
+                    form_vals[k] = request.form.get(k).strip()
+
+        ml_forecast = None
+        try:
+            ml_forecast = predict_project_cost(
+                total_built_up_area_m2=form_vals["total_built_up_area_m2"],
+                floors=form_vals["floors"],
+                location_cost_index=form_vals["location_cost_index"],
+                foundation_type=form_vals["foundation_type"],
+                finish_grade=form_vals["finish_grade"],
+                cement_price_index=form_vals["cement_price_index"],
+                steel_price_index=form_vals["steel_price_index"],
+                model_name=form_vals["model_name"] or None,
+                boq_grand_total=totals["grand_total"],
+            )
+        except ValueError as exc:
+            flash(str(exc), "error")
+            ml_forecast = predict_project_cost(
+                total_built_up_area_m2=default_area,
+                floors=project.floors,
+                boq_grand_total=totals["grand_total"],
+            )
+
+        return render_template(
+            "forecast.html",
+            project=project,
+            scenarios=scenarios,
+            totals=totals,
+            ml_forecast=ml_forecast,
+            form_vals=form_vals,
+            foundation_types=FOUNDATION_TYPES,
+            finish_grades=FINISH_GRADES,
+        )
+
+    # ---------- STEP 4: BAR BENDING SCHEDULE (BBS) & STRUCTURED BOQ / ABSTRACT ----------
+
+    @application.route("/projects/<int:project_id>/boq")
+    def structured_boq(project_id):
+        project = db.get_or_404(Project, project_id)
+        totals = project_totals(project)
+        abstract = build_abstract_estimate(project, totals)
+        bbs_summary = summarize_bbs(project.bbs_rows)
+        return render_template(
+            "structured_boq.html",
+            project=project,
+            totals=totals,
+            abstract=abstract,
+            bbs_summary=bbs_summary,
+        )
+
+    @application.route("/projects/<int:project_id>/bbs", methods=["GET", "POST"])
+    def project_bbs(project_id):
+        project = db.get_or_404(Project, project_id)
+        form_data = None
+        if request.method == "POST":
+            form_data = request.form
+            try:
+                calc = calculate_bbs_bar(
+                    bar_mark=request.form.get("bar_mark", ""),
+                    member_type=request.form.get("member_type", "Beam"),
+                    shape=request.form.get("shape", "straight_or_u_bar"),
+                    diameter_mm=request.form.get("diameter_mm"),
+                    member_count=request.form.get("member_count", "1"),
+                    cover_mm=request.form.get("cover_mm", "40"),
+                    member_length=request.form.get("member_length"),
+                    cover_ends=request.form.get("cover_ends", "2"),
+                    end_leg_1=request.form.get("end_leg_1", "0"),
+                    end_leg_2=request.form.get("end_leg_2", "0"),
+                    member_width=request.form.get("member_width"),
+                    member_depth=request.form.get("member_depth"),
+                    crank_count=request.form.get("crank_count", "1"),
+                    crank_depth_mm=request.form.get("crank_depth_mm", "0"),
+                    n_hooks=request.form.get("n_hooks", "0"),
+                    hook_d_factor=request.form.get("hook_d_factor", "10"),
+                    lap_count=request.form.get("lap_count", "0"),
+                    lap_d_factor=request.form.get("lap_d_factor", "50"),
+                    bends_45=request.form.get("bends_45", "0"),
+                    bends_90=request.form.get("bends_90", "0"),
+                    bends_135=request.form.get("bends_135", "0"),
+                    bars_per_member=request.form.get("bars_per_member") or None,
+                    dist_length_m=request.form.get("dist_length_m"),
+                    spacing_mm=request.form.get("spacing_mm"),
+                    deduct_cover_from_dist=bool(request.form.get("deduct_cover_from_dist")),
+                )
+                row = BarBendingRow(project_id=project.id, **calc)
+                db.session.add(row)
+                db.session.commit()
+                flash(
+                    f"Added BBS bar '{row.bar_mark}' ({row.total_bars} bars, {row.total_weight_kg:.3f} kg).",
+                    "success",
+                )
+                return redirect(url_for("project_bbs", project_id=project.id))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+
+        bbs_summary = summarize_bbs(project.bbs_rows)
+        return render_template(
+            "bbs.html",
+            project=project,
+            bbs_rows=project.bbs_rows,
+            bbs_summary=bbs_summary,
+            member_types=ALLOWED_BBS_MEMBERS,
+            bar_shapes=ALLOWED_BAR_SHAPES,
+            form_data=form_data,
+        )
+
+    @application.route("/bbs/<int:row_id>/delete", methods=["POST"])
+    def delete_bbs_row(row_id):
+        row = db.get_or_404(BarBendingRow, row_id)
+        pid = row.project_id
+        db.session.delete(row)
+        db.session.commit()
+        flash("BBS entry deleted.", "success")
+        return redirect(url_for("project_bbs", project_id=pid))
+
+    @application.route("/projects/<int:project_id>/bbs/sync-boq", methods=["POST"])
+    def sync_bbs_to_boq(project_id):
+        project = db.get_or_404(Project, project_id)
+        if not project.bbs_rows:
+            flash("Add at least one BBS bar entry before syncing to BOQ.", "error")
+            return redirect(url_for("project_bbs", project_id=project.id))
+
+        rate_raw = (request.form.get("steel_rate") or "").strip()
+        try:
+            item = EstimateItem.query.filter_by(
+                project_id=project.id,
+                category="Steel",
+                description="Reinforcement Steel (from Bar Bending Schedule)",
+            ).first()
+
+            if item is None:
+                rate_val = safe_float(rate_raw if rate_raw != "" else "72", "Steel rate (INR/kg)", min_value=0.0)
+                item = EstimateItem(
+                    project_id=project.id,
+                    description="Reinforcement Steel (from Bar Bending Schedule)",
+                    category="Steel",
+                    work_section="Superstructure",
+                    item_type="Measured",
+                    unit="kg",
+                    measurement_notes="IS 2502 / SP 34 Bar Bending Schedule synced to BOQ",
+                    quantity=0.0,
+                    rate=rate_val,
+                    amount=0.0,
+                )
+                db.session.add(item)
+                db.session.flush()
+            else:
+                if rate_raw != "":
+                    item.rate = safe_float(rate_raw, "Steel rate (INR/kg)", min_value=0.0)
+                for old_mb in list(item.measurement_rows):
+                    db.session.delete(old_mb)
+                db.session.flush()
+
+            for bbs in project.bbs_rows:
+                db.session.add(
+                    MeasurementRow(
+                        item_id=item.id,
+                        sub_description=f"{bbs.member_type}: {bbs.bar_mark} (Ø{bbs.diameter_mm:g} mm)",
+                        method="BBS (IS 2502 / d²/162)",
+                        is_deduction=False,
+                        nos=float(bbs.total_bars),
+                        length=float(bbs.cutting_length_m),
+                        multiplier=float(bbs.unit_weight_kg_per_m),
+                        formula_display=f"{bbs.total_bars} × {bbs.cutting_length_m:.3f} m × {bbs.unit_weight_kg_per_m:.4f} kg/m = {bbs.total_weight_kg:.3f} kg",
+                        computed_quantity=round(float(bbs.total_weight_kg), 4),
+                        unit="kg",
+                        is_rule=bbs.assumptions[:200],
+                    )
+                )
+            db.session.flush()
+            sync_item_from_measurement_rows(item)
+            if item.rate_analysis:
+                recalculate_rate_analysis(item.rate_analysis)
+            db.session.commit()
+            flash(
+                f"Synced {len(project.bbs_rows)} BBS rows ({item.quantity:.3f} kg) to BOQ & Measurement Book.",
+                "success",
+            )
+            return redirect(url_for("project_detail", project_id=project.id))
+        except ValueError as exc:
+            db.session.rollback()
+            flash(str(exc), "error")
+            return redirect(url_for("project_bbs", project_id=project.id))
+
+    @application.route("/projects/<int:project_id>/bbs.xlsx")
+    def export_bbs_excel(project_id):
+        project = db.get_or_404(Project, project_id)
+        bbs_sum = summarize_bbs(project.bbs_rows)
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Bar Bending Schedule"
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill("solid", fgColor="183B56")
+
+        ws.append(["Project", project.name])
+        ws.append(["Standard", "IS 2502 / SP 34 (Unit weight = d²/162 kg/m)"])
+        ws.append([])
+        ws.append(
+            [
+                "S.No.",
+                "Bar Mark",
+                "Member",
+                "Shape",
+                "Dia (mm)",
+                "Members",
+                "Bars/Member",
+                "Total Bars",
+                "Cutting Length (m)",
+                "Total Length (m)",
+                "Unit Wt (kg/m)",
+                "Total Weight (kg)",
+                "Formula",
+                "Assumptions",
+            ]
+        )
+        for cell in ws[ws.max_row]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(horizontal="center")
+
+        for idx, r in enumerate(project.bbs_rows, 1):
+            ws.append(
+                [
+                    idx,
+                    r.bar_mark,
+                    r.member_type,
+                    r.shape,
+                    r.diameter_mm,
+                    r.member_count,
+                    r.bars_per_member,
+                    r.total_bars,
+                    r.cutting_length_m,
+                    r.total_length_m,
+                    r.unit_weight_kg_per_m,
+                    r.total_weight_kg,
+                    r.formula_display,
+                    r.assumptions,
+                ]
+            )
+        ws.append([])
+        ws.append(["", "", "", "", "", "", "", "", "", "", "Total (kg)", bbs_sum["total_weight_kg"]])
+        ws.append(["", "", "", "", "", "", "", "", "", "", "Total (tonnes)", bbs_sum["total_weight_tonnes"]])
+        output = BytesIO()
+        wb.save(output)
+        output.seek(0)
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name=f"project_{project.id}_bbs.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    @application.route("/projects/<int:project_id>/bbs.pdf")
+    def export_bbs_pdf(project_id):
+        project = db.get_or_404(Project, project_id)
+        bbs_sum = summarize_bbs(project.bbs_rows)
+        output = BytesIO()
+        doc = SimpleDocTemplate(
+            output, pagesize=landscape(A4), rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28
+        )
+        styles = getSampleStyleSheet()
+        story = [
+            Paragraph("Bar Bending Schedule (IS 2502 / SP 34)", styles["Title"]),
+            Paragraph(project.name, styles["Heading2"]),
+            Paragraph(
+                f"Total Bars: {bbs_sum['total_bars']} | Total Length: {bbs_sum['total_length_m']:,.3f} m | "
+                f"Total Weight: {bbs_sum['total_weight_kg']:,.3f} kg ({bbs_sum['total_weight_tonnes']:.4f} tonnes)",
+                styles["Normal"],
+            ),
+            Spacer(1, 12),
+        ]
+        data = [["#", "Bar Mark", "Member", "Dia (mm)", "Members", "Total Bars", "Cut Len (m)", "Total Len (m)", "Wt (kg)", "Formula"]]
+        for idx, r in enumerate(project.bbs_rows, 1):
+            data.append(
+                [
+                    str(idx),
+                    Paragraph(r.bar_mark, styles["Normal"]),
+                    r.member_type,
+                    f"{r.diameter_mm:g}",
+                    str(r.member_count),
+                    str(r.total_bars),
+                    f"{r.cutting_length_m:.3f}",
+                    f"{r.total_length_m:.3f}",
+                    f"{r.total_weight_kg:.3f}",
+                    Paragraph(r.formula_display, styles["Normal"]),
+                ]
+            )
+        tbl = Table(data, colWidths=[26, 120, 60, 46, 52, 56, 62, 68, 62, 230], repeatRows=1)
+        tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183B56")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                    ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("PADDING", (0, 0), (-1, -1), 4),
+                    ("ALIGN", (3, 1), (8, -1), "RIGHT"),
+                ]
+            )
+        )
+        story.append(tbl)
+        doc.build(story)
+        output.seek(0)
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name=f"project_{project.id}_bbs.pdf",
+            mimetype="application/pdf",
+        )
+
+    # ---------- STEP 5: AUTOCAD DXF DRAWING INTEGRATION ----------
+
+    @application.route("/projects/<int:project_id>/dxf/sample.dxf")
+    def download_sample_dxf(project_id):
+        db.get_or_404(Project, project_id)
+        dxf_dir = Path(application.config["UPLOAD_DIR"]) / "dxf_samples"
+        sample_path = create_sample_dxf(dxf_dir / "sample_g2_plan.dxf")
+        return send_file(sample_path, as_attachment=True, download_name="sample_g2_plan.dxf")
+
+    @application.route("/projects/<int:project_id>/dxf", methods=["GET", "POST"])
+    def project_dxf(project_id):
+        project = db.get_or_404(Project, project_id)
+        layer_mapping = dict(DEFAULT_LAYER_MAPPING)
+
+        if request.method == "POST":
+            for role in DEFAULT_LAYER_MAPPING:
+                val = (request.form.get(f"layer_{role}") or "").strip()
+                if val:
+                    layer_mapping[role] = val
+
+            scale_raw = (request.form.get("scale_to_m") or "").strip()
+            file = request.files.get("dxf_file")
+            if not file or not file.filename or not file.filename.lower().endswith(".dxf"):
+                flash("Upload a valid AutoCAD .dxf drawing file.", "error")
+                return redirect(url_for("project_dxf", project_id=project.id))
+
+            try:
+                override_scale = safe_float(scale_raw, "Scale factor (m/unit)", min_value=0.00001) if scale_raw else None
+                dxf_dir = Path(application.config["UPLOAD_DIR"]) / "dxf" / f"project_{project.id}"
+                dxf_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+                safe_name = secure_filename(file.filename) or "drawing.dxf"
+                stored = dxf_dir / f"{stamp}_{safe_name}"
+                file.save(stored)
+
+                parsed = parse_dxf_file(
+                    stored,
+                    layer_mapping=layer_mapping,
+                    override_scale_to_m=override_scale,
+                )
+                batch = DxfImportBatch(
+                    project_id=project.id,
+                    original_filename=safe_name,
+                    stored_path=str(stored),
+                    insunits_code=parsed["insunits_code"],
+                    unit_label=parsed["unit_label"],
+                    scale_to_m=parsed["scale_to_m"],
+                    scale_note=parsed["scale_note"],
+                    layers_found=json.dumps(parsed["layers_found"]),
+                    unsupported_entities=json.dumps(parsed["unsupported_entities"]),
+                    warnings=json.dumps(parsed["warnings"]),
+                )
+                db.session.add(batch)
+                db.session.flush()
+
+                for ex in parsed["extracted_items"]:
+                    db.session.add(DxfExtractedItem(batch_id=batch.id, **ex))
+
+                db.session.commit()
+                flash(
+                    f"Extracted {len(parsed['extracted_items'])} layer group(s) from '{safe_name}'. Review & approve before transferring to Measurement Book.",
+                    "success",
+                )
+                return redirect(url_for("project_dxf", project_id=project.id))
+            except Exception as exc:
+                db.session.rollback()
+                flash(f"DXF parsing failed: {exc}", "error")
+
+        batches_view = []
+        for b in project.dxf_batches:
+            batches_view.append(
+                {
+                    "batch": b,
+                    "layers_found": json.loads(b.layers_found or "[]"),
+                    "unsupported": json.loads(b.unsupported_entities or "{}"),
+                    "warnings": json.loads(b.warnings or "[]"),
+                }
+            )
+        return render_template(
+            "dxf_import.html",
+            project=project,
+            layer_mapping=layer_mapping,
+            batches=batches_view,
+            work_sections=ALLOWED_WORK_SECTIONS,
+        )
+
+    @application.route("/dxf-items/<int:dxf_item_id>/approve", methods=["POST"])
+    def approve_dxf_item(dxf_item_id):
+        dxf_item = db.get_or_404(DxfExtractedItem, dxf_item_id)
+        project = dxf_item.batch.project
+        if dxf_item.status == "approved":
+            flash("This DXF extraction row was already approved and transferred.", "error")
+            return redirect(url_for("project_dxf", project_id=project.id))
+
+        try:
+            activity = (request.form.get("activity") or dxf_item.suggested_activity).strip()
+            boq_desc = (request.form.get("boq_description") or dxf_item.suggested_description).strip()
+            rate_raw = (request.form.get("rate") or "").strip()
+            rate_val = safe_float(rate_raw if rate_raw != "" else "0", "Rate (INR)", min_value=0.0)
+
+            calc = _run_activity_from_form(activity, request.form)
+            raw_sec = (request.form.get("work_section") or "").strip()
+            work_sec = raw_sec if raw_sec in ALLOWED_WORK_SECTIONS else infer_work_section(calc["category"], boq_desc, "Measured")
+
+            item = EstimateItem(
+                project_id=project.id,
+                description=boq_desc[:200],
+                category=calc["category"],
+                work_section=work_sec,
+                item_type="Measured",
+                unit=calc["unit"],
+                measurement_notes=f"Approved DXF import ({dxf_item.batch.original_filename}, layer {dxf_item.layer_name})"[:250],
+                quantity=0.0,
+                rate=rate_val,
+                amount=0.0,
+            )
+            db.session.add(item)
+            db.session.flush()
+            for rdict in calc["rows"]:
+                db.session.add(MeasurementRow(item_id=item.id, **rdict))
+            db.session.flush()
+            sync_item_from_measurement_rows(item)
+
+            dxf_item.status = "approved"
+            dxf_item.linked_item_id = item.id
+            db.session.commit()
+            flash(
+                f"Approved DXF layer '{dxf_item.layer_name}' → saved '{item.description}' ({item.quantity:.3f} {item.unit}) to Measurement Book & BOQ.",
+                "success",
+            )
+        except ValueError as exc:
+            db.session.rollback()
+            flash(f"DXF approval blocked: {exc}", "error")
+        return redirect(url_for("project_dxf", project_id=project.id))
+
+    @application.route("/dxf-items/<int:dxf_item_id>/reject", methods=["POST"])
+    def reject_dxf_item(dxf_item_id):
+        dxf_item = db.get_or_404(DxfExtractedItem, dxf_item_id)
+        pid = dxf_item.batch.project_id
+        dxf_item.status = "rejected"
+        db.session.commit()
+        flash(f"Rejected DXF extraction '{dxf_item.role}' ({dxf_item.layer_name}); nothing transferred to Measurement Book.", "success")
+        return redirect(url_for("project_dxf", project_id=pid))
+
+    @application.route("/projects/<int:project_id>/assistant")
+    def ai_assistant(project_id):
+        project = db.get_or_404(Project, project_id)
+        totals = project_totals(project)
+        cfg, _factory, _today_key, usage_today = _get_gemini_runtime()
+
+        visible_logs = AIInteractionLog.query.filter_by(
+            project_id=project.id, visible_in_chat=True
+        ).order_by(AIInteractionLog.id.asc()).all()
+
+        rendered_logs = []
+        for log in visible_logs:
+            try:
+                payload = json.loads(log.assistant_response)
+            except (json.JSONDecodeError, TypeError):
+                payload = {"answer": log.assistant_response, "engineering_warning": ENGINEERING_WARNING}
+            rendered_logs.append(
+                {
+                    "id": log.id,
+                    "mode": log.mode,
+                    "user_prompt": log.user_prompt,
+                    "model_used": log.model_used,
+                    "payload": payload,
+                }
+            )
+
+        return render_template(
+            "ai_assistant.html",
+            project=project,
+            totals=totals,
+            ai_configured=cfg.is_configured,
+            ai_model=cfg.model,
+            usage_today=usage_today,
+            daily_limit=cfg.daily_limit,
+            logs=rendered_logs,
+            activities=ACTIVITIES,
+            engineering_warning=ENGINEERING_WARNING,
+        )
+
+    @application.route("/projects/<int:project_id>/assistant/ask", methods=["POST"])
+    def ai_assistant_ask(project_id):
+        project = db.get_or_404(Project, project_id)
+        data = request.get_json(silent=True) or request.form
+        prompt_text = (data.get("prompt") or "").strip()
+        mode = (data.get("mode") or "chat").strip()
+        if mode not in ("chat", "cost_analysis", "summary", "audit"):
+            mode = "chat"
+
+        cfg, factory, today_key, usage_today = _get_gemini_runtime()
+
+        recent_logs = AIInteractionLog.query.filter_by(
+            project_id=project.id, visible_in_chat=True
+        ).order_by(AIInteractionLog.id.desc()).limit(4).all()
+        history = []
+        for lg in reversed(recent_logs):
+            try:
+                ans = json.loads(lg.assistant_response).get("answer", "")
+            except (json.JSONDecodeError, TypeError):
+                ans = ""
+            history.append({"user_prompt": lg.user_prompt, "assistant_summary": ans})
+
+        result = ask_construction_assistant(
+            project,
+            prompt_text,
+            mode=mode,
+            history=history,
+            usage_count_today=usage_today,
+            config=cfg,
+            client_factory=factory,
+        )
+        if not result.get("ok"):
+            err_code = result.get("error_code")
+            status = 400 if err_code == "EMPTY_PROMPT" else (429 if err_code in ("USAGE_LIMIT_EXCEEDED", "RATE_LIMIT_EXCEEDED") else 503)
+            return jsonify(result), status
+
+        log_entry = AIInteractionLog(
+            project_id=project.id,
+            mode=mode,
+            user_prompt=prompt_text,
+            assistant_response=json.dumps(result["reply"]),
+            model_used=result["model"],
+            tools_used=json.dumps(result.get("tools_called") or []),
+            date_key=today_key,
+            visible_in_chat=True,
+        )
+        db.session.add(log_entry)
+        db.session.commit()
+
+        return jsonify(
+            {
+                "ok": True,
+                "model": result["model"],
+                "usage_today": usage_today + 1,
+                "daily_limit": cfg.daily_limit,
+                "tools_called": result.get("tools_called") or [],
+                "reply": result["reply"],
+            }
+        )
+
+    @application.route("/projects/<int:project_id>/assistant/extract", methods=["POST"])
+    def ai_assistant_extract(project_id):
+        project = db.get_or_404(Project, project_id)
+        data = request.get_json(silent=True) or request.form
+        desc_text = (data.get("description") or "").strip()
+
+        cfg, factory, today_key, usage_today = _get_gemini_runtime()
+        result = extract_building_requirements(
+            desc_text,
+            usage_count_today=usage_today,
+            config=cfg,
+            client_factory=factory,
+        )
+        if not result.get("ok"):
+            err_code = result.get("error_code")
+            status = 400 if err_code in ("EMPTY_PROMPT", "NO_RECOGNIZED_ACTIVITIES") else (429 if err_code in ("USAGE_LIMIT_EXCEEDED", "RATE_LIMIT_EXCEEDED") else 503)
+            return jsonify(result), status
+
+        log_entry = AIInteractionLog(
+            project_id=project.id,
+            mode="extract",
+            user_prompt=desc_text,
+            assistant_response=json.dumps(result["extraction"]),
+            model_used=result["model"],
+            tools_used="[]",
+            date_key=today_key,
+            visible_in_chat=False,
+        )
+        db.session.add(log_entry)
+        db.session.commit()
+
+        return jsonify(
+            {
+                "ok": True,
+                "model": result["model"],
+                "usage_today": usage_today + 1,
+                "daily_limit": cfg.daily_limit,
+                "extraction": result["extraction"],
+            }
+        )
+
+    @application.route("/projects/<int:project_id>/assistant/approve", methods=["POST"])
+    def ai_assistant_approve(project_id):
+        project = db.get_or_404(Project, project_id)
+        activity_key = (request.form.get("activity") or "").strip()
+        custom_desc = (request.form.get("boq_description") or "").strip()
+        rate_raw = (request.form.get("rate") or "").strip()
+
+        try:
+            rate_val = safe_float(rate_raw if rate_raw != "" else "0", "Unit rate", min_value=0.0)
+            calc = _run_activity_from_form(activity_key, request.form)
+
+            item = EstimateItem(
+                project_id=project.id,
+                description=(custom_desc or calc["activity_name"])[:200],
+                category=calc["category"],
+                work_section=infer_work_section(calc["category"], custom_desc or calc["activity_name"], "Measured"),
+                item_type="Measured",
+                unit=calc["unit"],
+                measurement_notes=f"Engineer-approved from NL extraction ({calc['is_code']})"[:250],
+                quantity=0.0,
+                rate=rate_val,
+                amount=0.0,
+            )
+            db.session.add(item)
+            db.session.flush()
+
+            for row_dict in calc["rows"]:
+                db.session.add(MeasurementRow(item_id=item.id, **row_dict))
+            db.session.flush()
+            sync_item_from_measurement_rows(item)
+            db.session.commit()
+            flash(
+                f"Approved & calculated '{item.description}' via Python IS 1200 engine "
+                f"(Net: {item.quantity:.3f} {item.unit}).",
+                "success",
+            )
+            return redirect(url_for("item_measurements", item_id=item.id))
+        except ValueError as exc:
+            db.session.rollback()
+            flash(f"Approval blocked — Python engine validation: {exc}", "error")
+            return redirect(url_for("ai_assistant", project_id=project.id))
+
+    @application.route("/projects/<int:project_id>/assistant/clear", methods=["POST"])
+    def ai_assistant_clear(project_id):
+        project = db.get_or_404(Project, project_id)
+        AIInteractionLog.query.filter_by(project_id=project.id, visible_in_chat=True).update(
+            {"visible_in_chat": False}
+        )
+        db.session.commit()
+        flash("Assistant chat history cleared from view.", "success")
+        return redirect(url_for("ai_assistant", project_id=project.id))
+
+    return application
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    app.run(debug=True)

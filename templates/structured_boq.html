@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}Structured BOQ & Abstract · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">STEP 4 · STRUCTURED BOQ &amp; ABSTRACT OF COST</p>
+    <h1>{{ project.name }} — Abstract Estimate</h1>
+    <p class="muted">Substructure vs. Superstructure breakdown, category cost distribution, BBS linkage, and final contract summary.</p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('project_bbs', project_id=project.id) }}">Bar Bending Schedule →</a>
+    <a class="button" href="{{ url_for('export_excel', project_id=project.id) }}">Excel report</a>
+    <a class="button primary" href="{{ url_for('export_pdf', project_id=project.id) }}">PDF report</a>
+  </div>
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Substructure cost</span>
+    <strong>₹{{ "{:,.2f}".format(abstract.substructure_total) }}</strong>
+    <small>Earthwork, PCC, footings, plinth</small>
+  </div>
+  <div class="metric">
+    <span>Superstructure cost</span>
+    <strong>₹{{ "{:,.2f}".format(abstract.superstructure_total) }}</strong>
+    <small>Columns, beams, slabs, walls, finishes</small>
+  </div>
+  <div class="metric">
+    <span>Site / External + MEP &amp; Prov.</span>
+    <strong>₹{{ "{:,.2f}".format(abstract.site_external_total + abstract.mep_provisional_total) }}</strong>
+    <small>Site ₹{{ "{:,.0f}".format(abstract.site_external_total) }} · MEP/LS ₹{{ "{:,.0f}".format(abstract.mep_provisional_total) }}</small>
+  </div>
+  <div class="metric accent">
+    <span>Grand total (incl. markups &amp; GST)</span>
+    <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
+    <small>₹{{ "{:,.2f}".format(totals.cost_per_sqm) }} / m² ({{ "%.2f"|format(totals.total_built_up_area) }} m²)</small>
+  </div>
+</div>
+
+{% if abstract.category_rows %}
+<section class="panel">
+  <h2>Category-wise abstract of cost</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Category</th><th class="num">Amount (INR)</th><th class="num">Share (%)</th><th>Cost Distribution</th></tr></thead>
+      <tbody>
+        {% for row in abstract.category_rows %}
+        <tr>
+          <td><strong>{{ row.category }}</strong></td>
+          <td class="num">₹{{ "{:,.2f}".format(row.amount) }}</td>
+          <td class="num">{{ "%.2f"|format(row.share_pct) }}%</td>
+          <td style="min-width:220px">
+            <div style="background:#e9eff3;border-radius:999px;height:10px;overflow:hidden">
+              <div style="background:var(--blue);height:100%;width:{{ row.share_pct }}%"></div>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+        <tr class="summary-row">
+          <td>Direct BOQ Items Subtotal</td>
+          <td class="num">₹{{ "{:,.2f}".format(totals.subtotal) }}</td>
+          <td class="num">100.00%</td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% for sec in abstract.sections %}
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <h2>{{ sec.name }}</h2>
+    <strong>Section subtotal: ₹{{ "{:,.2f}".format(sec.subtotal) }}</strong>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>#</th><th>Description</th><th>Type</th><th>Category</th><th>Measurement Breakdown</th><th>Unit</th><th class="num">Quantity</th><th class="num">Rate (₹)</th><th class="num">Amount (₹)</th></tr>
+      </thead>
+      <tbody>
+        {% for item in sec["items"] %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td>{{ item.description }}</td>
+          <td><span class="badge {{ item.item_type|lower|replace(' ', '-') }}">{{ item.item_type }}</span></td>
+          <td>{{ item.category }}</td>
+          <td>{{ item.measurement_breakdown or "—" }}</td>
+          <td>{{ item.unit }}</td>
+          <td class="num">{{ "%.3f"|format(item.quantity) }}</td>
+          <td class="num">{{ "{:,.2f}".format(item.rate) }}</td>
+          <td class="num"><strong>{{ "{:,.2f}".format(item.amount) }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endfor %}
+
+<section class="panel">
+  <h2>Final abstract summary</h2>
+  <div class="table-wrap">
+    <table>
+      <tbody>
+        <tr><td>Measured items subtotal</td><td class="num">₹{{ "{:,.2f}".format(totals.measured_total) }}</td></tr>
+        <tr><td>Provisional allowances subtotal</td><td class="num">₹{{ "{:,.2f}".format(totals.provisional_total) }}</td></tr>
+        <tr><td>Lump-sum items subtotal</td><td class="num">₹{{ "{:,.2f}".format(totals.lump_sum_total) }}</td></tr>
+        <tr class="summary-row"><td>Direct items subtotal</td><td class="num">₹{{ "{:,.2f}".format(totals.subtotal) }}</td></tr>
+        <tr><td>Contingency ({{ "%.2f"|format(totals.contingency_pct) }}%)</td><td class="num">₹{{ "{:,.2f}".format(totals.contingency) }}</td></tr>
+        <tr><td>Overheads ({{ "%.2f"|format(totals.overhead_pct) }}%)</td><td class="num">₹{{ "{:,.2f}".format(totals.overheads) }}</td></tr>
+        <tr><td>Contractor profit ({{ "%.2f"|format(totals.contractor_profit_pct) }}%)</td><td class="num">₹{{ "{:,.2f}".format(totals.contractor_profit) }}</td></tr>
+        <tr class="summary-row"><td>Pre-tax estimated total</td><td class="num">₹{{ "{:,.2f}".format(totals.pre_tax_total) }}</td></tr>
+        <tr><td>GST ({{ "%.2f"|format(totals.gst_pct) }}%)</td><td class="num">₹{{ "{:,.2f}".format(totals.gst_amount) }}</td></tr>
+        <tr class="summary-row"><td><strong>Grand Estimated Total</strong></td><td class="num"><strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

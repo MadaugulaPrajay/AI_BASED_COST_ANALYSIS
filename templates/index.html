@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Projects · BuildCost{% endblock %}
+{% block content %}
+<section class="hero">
+  <div><p class="eyebrow">CIVIL ENGINEERING · QUANTITY SURVEYING</p><h1>Construction cost,<br>made measurable.</h1>
+  <p class="muted">Create estimates, record measurement breakdowns, configure project markups, analyse rates and chat with Gemini AI.</p></div>
+  <div class="actions">
+    <form class="inline-form" method="post" action="{{ url_for('load_demo_project') }}">
+      <button class="button" type="submit">Load 2-Storey + Parking &amp; Pool Demo</button>
+    </form>
+    <a class="button primary" href="{{ url_for('new_project') }}">＋ Create project</a>
+  </div>
+</section>
+<div class="section-head"><h2>Your projects</h2><span class="muted">{{ project_cards|length }} project(s)</span></div>
+{% if project_cards %}
+<div class="project-grid">
+{% for entry in project_cards %}
+  {% set project = entry.project %}
+  {% set totals = entry.totals %}
+  <div class="project-card">
+    <div>
+      <span class="eyebrow">PROJECT #{{ project.id }} · {{ project.location or "LOCATION NOT SET" }}</span>
+      <a class="card-title" href="{{ url_for('project_detail', project_id=project.id) }}">
+        <h3>{{ project.name }}</h3>
+      </a>
+      <p class="muted small">{{ project.building_type }} · {{ project.floors }} floor(s) · {{ "%.2f"|format(totals.area_per_floor) }} m²/floor</p>
+      <p class="small">Total built-up area: <strong>{{ "%.2f"|format(totals.total_built_up_area) }} m²</strong></p>
+      <p class="small">Estimated total: <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
+        {% if totals.total_built_up_area > 0 %}
+          <span class="muted">(₹{{ "{:,.2f}".format(totals.cost_per_sqm) }}/m²)</span>
+        {% endif %}
+      </p>
+    </div>
+    <div class="card-bottom">
+      <div class="actions">
+        <a class="link" href="{{ url_for('ai_assistant', project_id=project.id) }}">Chat with AI</a>
+        <a class="link" href="{{ url_for('edit_project', project_id=project.id) }}">Edit</a>
+        <form class="inline-form" method="post" action="{{ url_for('delete_project', project_id=project.id) }}" onsubmit="return confirm('Delete project {{ project.name|e }} and all its estimate items?');">
+          <button class="link danger" type="submit">Delete</button>
+        </form>
+      </div>
+      <a class="link" href="{{ url_for('project_detail', project_id=project.id) }}">Open project →</a>
+    </div>
+  </div>
+{% endfor %}
+</div>
+{% else %}
+<div class="empty">
+  <h3>No projects created yet</h3>
+  <p class="muted">Create a custom building estimate or load our 2-Storey Villa with Parking &amp; Swimming Pool demo project.</p>
+  <div class="actions" style="justify-content:center;margin-top:14px">
+    <form class="inline-form" method="post" action="{{ url_for('load_demo_project') }}">
+      <button class="button primary" type="submit">Load 2-Storey + Parking &amp; Pool Demo</button>
+    </form>
+    <a class="button" href="{{ url_for('new_project') }}">Create custom project</a>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

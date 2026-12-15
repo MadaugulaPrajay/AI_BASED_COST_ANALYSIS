@@ -1,0 +1,267 @@
+{% extends "base.html" %}
+{% block title %}{{ project.name }} · BuildCost{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('index') }}">← All projects</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">PROJECT #{{ project.id }} · {{ project.location or "LOCATION NOT SET" }}</p>
+    <h1>{{ project.name }}</h1>
+    <p class="muted">
+      {{ project.building_type }} · {{ project.floors }} floor(s) × {{ "%.2f"|format(totals.area_per_floor) }} m²/floor
+      = <strong>{{ "%.2f"|format(totals.total_built_up_area) }} m² total built-up area</strong>
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button primary" href="{{ url_for('quantity_estimator', project_id=project.id) }}">IS 1200 Quantity Engine →</a>
+    <a class="button" href="{{ url_for('project_bbs', project_id=project.id) }}">BBS (Steel) →</a>
+    <a class="button" href="{{ url_for('structured_boq', project_id=project.id) }}">Abstract BOQ →</a>
+    <a class="button" href="{{ url_for('project_dxf', project_id=project.id) }}">DXF CAD Import →</a>
+    <a class="button" href="{{ url_for('project_resources', project_id=project.id) }}">Rate Analysis &amp; Resources →</a>
+    <a class="button" href="{{ url_for('forecast', project_id=project.id) }}">ML Cost Forecast →</a>
+    <a class="button primary" href="{{ url_for('ai_assistant', project_id=project.id) }}">Chat with AI →</a>
+    <a class="button" href="{{ url_for('edit_project', project_id=project.id) }}">Edit project</a>
+    <a class="button" href="{{ url_for('export_excel', project_id=project.id) }}">Excel report</a>
+    <a class="button" href="{{ url_for('export_pdf', project_id=project.id) }}">PDF report</a>
+    <form class="inline-form" method="post" action="{{ url_for('delete_project', project_id=project.id) }}" onsubmit="return confirm('Delete this project and all its estimate items?');">
+      <button class="button danger-outline" type="submit">Delete project</button>
+    </form>
+  </div>
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Measured quantities</span>
+    <strong>₹{{ "{:,.2f}".format(totals.measured_total) }}</strong>
+    <small>From dimensions / direct qty</small>
+  </div>
+  <div class="metric">
+    <span>Provisional allowances</span>
+    <strong>₹{{ "{:,.2f}".format(totals.provisional_total) }}</strong>
+    <small>Estimated allowances</small>
+  </div>
+  <div class="metric">
+    <span>Lump-sum items</span>
+    <strong>₹{{ "{:,.2f}".format(totals.lump_sum_total) }}</strong>
+    <small>Fixed / LS packages</small>
+  </div>
+  <div class="metric">
+    <span>Direct items subtotal</span>
+    <strong>₹{{ "{:,.2f}".format(totals.subtotal) }}</strong>
+    <small>Measured + Provisional + LS</small>
+  </div>
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Contingency · {{ "%.2f"|format(totals.contingency_pct) }}%</span>
+    <strong>₹{{ "{:,.2f}".format(totals.contingency) }}</strong>
+    <small>On direct subtotal</small>
+  </div>
+  <div class="metric">
+    <span>Overheads ({{ "%.2f"|format(totals.overhead_pct) }}%) + Profit ({{ "%.2f"|format(totals.contractor_profit_pct) }}%)</span>
+    <strong>₹{{ "{:,.2f}".format(totals.overheads + totals.contractor_profit) }}</strong>
+    <small>Pre-tax total: ₹{{ "{:,.2f}".format(totals.pre_tax_total) }}</small>
+  </div>
+  <div class="metric">
+    <span>GST · {{ "%.2f"|format(totals.gst_pct) }}%</span>
+    <strong>₹{{ "{:,.2f}".format(totals.gst_amount) }}</strong>
+    <small>Applied on pre-tax total</small>
+  </div>
+  <div class="metric accent">
+    <span>Estimated grand total</span>
+    <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
+    <small>
+      {% if totals.total_built_up_area > 0 %}
+        ₹{{ "{:,.2f}".format(totals.cost_per_sqm) }} / m² ({{ "%.2f"|format(totals.total_built_up_area) }} m²)
+      {% else %}
+        Set built-up area for cost / m²
+      {% endif %}
+    </small>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <h2>Markup & tax settings</h2>
+    <span class="muted small">Configurable percentages stored per project</span>
+  </div>
+  <form method="post" action="{{ url_for('update_project_settings', project_id=project.id) }}" class="mini-grid">
+    <label>Contingency (%)
+      <input type="number" name="contingency_pct" min="0" max="100" step="0.01" value="{{ totals.contingency_pct }}" required>
+    </label>
+    <label>Overheads (%)
+      <input type="number" name="overhead_pct" min="0" max="100" step="0.01" value="{{ totals.overhead_pct }}" required>
+    </label>
+    <label>Contractor profit (%)
+      <input type="number" name="contractor_profit_pct" min="0" max="100" step="0.01" value="{{ totals.contractor_profit_pct }}" required>
+    </label>
+    <label>GST (%)
+      <input type="number" name="gst_pct" min="0" max="100" step="0.01" value="{{ totals.gst_pct }}" required>
+    </label>
+    <div style="grid-column:1/-1">
+      <button class="button" type="submit">Update percentages</button>
+    </div>
+  </form>
+</section>
+
+<div class="two-col">
+  <section class="panel">
+    <h2>Add estimate item</h2>
+    <p class="muted small">Classify items as Measured, Provisional, or Lump-Sum. Measured items can use No. × L × B × D or direct quantity.</p>
+    <form method="post" action="{{ url_for('add_item', project_id=project.id) }}" class="stack" id="add-item-form">
+      <label>Description
+        <input name="description" maxlength="200" placeholder="e.g. Brick masonry in superstructure" required>
+      </label>
+      <div class="form-grid">
+        <label>Item type
+          <select name="item_type" id="add-item-type">
+            {% for itype in item_types %}
+            <option value="{{ itype }}">{{ itype }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Category
+          <select name="category">
+            {% for cat in categories %}
+            <option value="{{ cat }}">{{ cat }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Work section
+          <select name="work_section">
+            <option value="">Auto-classify from category</option>
+            {% for ws in work_sections %}
+            <option value="{{ ws }}">{{ ws }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <div class="breakdown-box" id="add-breakdown-box">
+        <span class="small muted"><strong>Optional measurement breakdown</strong> (leave blank to enter Quantity directly)</span>
+        <div class="mini-grid" style="margin-top:8px">
+          <label>Nos<input type="number" name="nos" min="0" step="0.01" placeholder="1" class="dim-input"></label>
+          <label>Length<input type="number" name="length" min="0" step="0.001" placeholder="m" class="dim-input"></label>
+          <label>Breadth<input type="number" name="breadth" min="0" step="0.001" placeholder="m" class="dim-input"></label>
+          <label>Depth/Ht<input type="number" name="depth" min="0" step="0.001" placeholder="m" class="dim-input"></label>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label>Unit
+          <select name="unit" id="add-unit">
+            {% for u in units %}
+            <option value="{{ u }}">{{ u }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Quantity
+          <input type="number" name="quantity" id="add-quantity" min="0" step="0.0001" placeholder="Auto or direct qty" required>
+        </label>
+        <label>Rate (₹)
+          <input type="number" name="rate" min="0" step="0.01" required>
+        </label>
+        <label>Notes (optional)
+          <input name="measurement_notes" maxlength="250" placeholder="e.g. Ground floor external walls">
+        </label>
+      </div>
+      <button class="button primary" type="submit">Add item</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>Import measurements from Excel</h2>
+    <p class="muted small">Upload an <code>.xlsx</code> file. Required headings: <strong>Description, Category, Unit, Quantity, Rate</strong>. Optional headings: <strong>Item Type, Nos, Length, Breadth, Depth, Notes</strong>.</p>
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('import_excel', project_id=project.id) }}" class="stack">
+      <input type="file" name="measurement_file" accept=".xlsx" required>
+      <button class="button" type="submit">Import Excel sheet</button>
+    </form>
+    <p class="small"><a href="{{ url_for('static', filename='sample_measurements.xlsx') }}">Download sample Excel template</a></p>
+    <div class="note"><strong>Next:</strong> Use the cost scenario page to test how rate variations affect total cost and ₹/m².</div>
+    <a class="button" href="{{ url_for('forecast', project_id=project.id) }}">Open cost scenarios →</a>
+  </section>
+</div>
+
+<section class="panel">
+  <div class="section-head"><h2>Detailed estimate / BOQ items</h2><span class="muted">{{ project.items|length }} item(s)</span></div>
+  {% if project.items %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Description</th>
+          <th>Section</th>
+          <th>Type</th>
+          <th>Category</th>
+          <th>Breakdown (No × L × B × D)</th>
+          <th>Unit</th>
+          <th class="num">Quantity</th>
+          <th class="num">Rate (₹)</th>
+          <th class="num">Amount (₹)</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in project.items %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td>
+            <div>{{ item.description }}</div>
+            {% if item.measurement_notes %}
+              <div class="small muted">{{ item.measurement_notes }}</div>
+            {% endif %}
+          </td>
+          <td class="small">{{ item.work_section }}</td>
+          <td><span class="badge {{ item.item_type|lower|replace(' ', '-') }}">{{ item.item_type }}</span></td>
+          <td>{{ item.category }}</td>
+          <td>{{ item.measurement_breakdown or "—" }}</td>
+          <td>{{ item.unit }}</td>
+          <td class="num">{{ "%.3f"|format(item.quantity) }}</td>
+          <td class="num">{{ "{:,.2f}".format(item.rate) }}</td>
+          <td class="num"><strong>{{ "{:,.2f}".format(item.amount) }}</strong></td>
+          <td>
+            <div class="actions">
+              {% if item.item_type == 'Measured' %}
+              <a class="link" href="{{ url_for('item_measurements', item_id=item.id) }}">MB ({{ item.measurement_rows|length }})</a>
+              {% endif %}
+              <a class="link" href="{{ url_for('item_rate_analysis', item_id=item.id) }}">{{ "Rate (" + item.rate_analysis.rate_source|upper + ")" if item.rate_analysis else "Rate" }}</a>
+              <a class="link" href="{{ url_for('edit_item', item_id=item.id) }}">Edit</a>
+              <form class="inline-form" method="post" action="{{ url_for('delete_item', item_id=item.id) }}">
+                <button class="link danger" type="submit">Delete</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+        <tr class="summary-row">
+          <td colspan="8" class="num">Measured items subtotal</td>
+          <td class="num">₹{{ "{:,.2f}".format(totals.measured_total) }}</td>
+          <td></td>
+        </tr>
+        <tr class="summary-row">
+          <td colspan="8" class="num">Provisional allowances subtotal</td>
+          <td class="num">₹{{ "{:,.2f}".format(totals.provisional_total) }}</td>
+          <td></td>
+        </tr>
+        <tr class="summary-row">
+          <td colspan="8" class="num">Lump-sum items subtotal</td>
+          <td class="num">₹{{ "{:,.2f}".format(totals.lump_sum_total) }}</td>
+          <td></td>
+        </tr>
+        <tr class="summary-row">
+          <td colspan="8" class="num">Direct items subtotal</td>
+          <td class="num">₹{{ "{:,.2f}".format(totals.subtotal) }}</td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No estimate items yet. Add an item or import your Excel measurement sheet.</p>
+  {% endif %}
+</section>
+
+<script src="{{ url_for('static', filename='js/item_form.js') }}"></script>
+<script>
+  initItemForm("add-item-form", "add-item-type", "add-quantity", "add-breakdown-box", "add-unit");
+</script>
+{% endblock %}

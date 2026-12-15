@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% set is_edit = project is not none %}
+{% block title %}{{ "Edit project" if is_edit else "New project" }} · BuildCost{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) if is_edit else url_for('index') }}">
+  {{ "← Back to project" if is_edit else "← All projects" }}
+</a>
+<h1>{{ "Edit project & cost settings" if is_edit else "Create a project" }}</h1>
+<p class="muted">Enter building dimensions per floor and configurable markups. Total built-up area is calculated automatically as area per floor × number of floors.</p>
+
+{% set name_val = form_data.get('name') if form_data is not none else (project.name if is_edit else 'G+2 Residential Building') %}
+{% set type_val = form_data.get('building_type') if form_data is not none else (project.building_type if is_edit else 'Residential') %}
+{% set floors_val = form_data.get('floors') if form_data is not none else (project.floors if is_edit else 3) %}
+{% set location_val = form_data.get('location') if form_data is not none else (project.location if is_edit else '') %}
+{% set area_val = form_data.get('built_up_area') if form_data is not none else (project.built_up_area if is_edit else 120) %}
+{% set contingency_val = form_data.get('contingency_pct') if form_data is not none else (project.contingency_pct if is_edit else 3.0) %}
+{% set overhead_val = form_data.get('overhead_pct') if form_data is not none else (project.overhead_pct if is_edit else 5.0) %}
+{% set profit_val = form_data.get('contractor_profit_pct') if form_data is not none else (project.contractor_profit_pct if is_edit else 10.0) %}
+{% set gst_val = form_data.get('gst_pct') if form_data is not none else (project.gst_pct if is_edit else 18.0) %}
+
+<form class="panel form-grid" method="post">
+  <label class="full">Project name
+    <input name="name" required maxlength="160" value="{{ name_val }}">
+  </label>
+  <label>Building type
+    <select name="building_type">
+      {% for btype in building_types %}
+      <option value="{{ btype }}" {% if type_val == btype %}selected{% endif %}>{{ btype }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Number of floors
+    <input id="floors-input" name="floors" type="number" min="1" max="200" step="1" value="{{ floors_val }}" required>
+  </label>
+  <label>Location
+    <input name="location" maxlength="160" placeholder="e.g. Visakhapatnam, Andhra Pradesh" value="{{ location_val }}">
+  </label>
+  <label>Built-up area per floor (m²)
+    <input id="area-input" name="built_up_area" type="number" min="0" step="0.01" value="{{ area_val }}" required>
+  </label>
+  <div class="full note">
+    <strong>Total built-up area:</strong>
+    <span id="total-area-preview">0.00</span> m²
+    (<span id="area-formula-preview">{{ area_val }} × {{ floors_val }}</span>)
+  </div>
+  <label>Contingency (%)
+    <input name="contingency_pct" type="number" min="0" max="100" step="0.01" value="{{ contingency_val }}" required>
+  </label>
+  <label>Overheads (%)
+    <input name="overhead_pct" type="number" min="0" max="100" step="0.01" value="{{ overhead_val }}" required>
+  </label>
+  <label>Contractor profit (%)
+    <input name="contractor_profit_pct" type="number" min="0" max="100" step="0.01" value="{{ profit_val }}" required>
+  </label>
+  <label>GST (%)
+    <input name="gst_pct" type="number" min="0" max="100" step="0.01" value="{{ gst_val }}" required>
+  </label>
+  <div class="full actions">
+    <button class="button primary" type="submit">{{ "Save changes →" if is_edit else "Create project →" }}</button>
+    <a class="button" href="{{ url_for('project_detail', project_id=project.id) if is_edit else url_for('index') }}">Cancel</a>
+  </div>
+</form>
+
+<script>
+(function () {
+  const floorsInput = document.getElementById("floors-input");
+  const areaInput = document.getElementById("area-input");
+  const totalPreview = document.getElementById("total-area-preview");
+  const formulaPreview = document.getElementById("area-formula-preview");
+  function updateAreaPreview() {
+    const floors = parseFloat(floorsInput.value) || 0;
+    const area = parseFloat(areaInput.value) || 0;
+    totalPreview.textContent = (floors * area).toFixed(2);
+    formulaPreview.textContent = area.toFixed(2) + " m² × " + floors + " floor(s)";
+  }
+  floorsInput.addEventListener("input", updateAreaPreview);
+  areaInput.addEventListener("input", updateAreaPreview);
+  updateAreaPreview();
+})();
+</script>
+{% endblock %}

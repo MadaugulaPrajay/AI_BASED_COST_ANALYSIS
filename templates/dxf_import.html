@@ -1,0 +1,160 @@
+{% extends "base.html" %}
+{% block title %}AutoCAD DXF Import · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">STEP 5 · AUTOCAD DXF DRAWING EXTRACTION (ezdxf)</p>
+    <h1>{{ project.name }} — CAD DXF Import</h1>
+    <p class="muted">Upload a 2D AutoCAD <code>.dxf</code> floor plan with configurable layer mapping. Extracted geometry is staged for engineering verification before entering your Measurement Book.</p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('download_sample_dxf', project_id=project.id) }}">Download sample G+2 plan (.dxf)</a>
+  </div>
+</div>
+
+<section class="panel">
+  <h2>1. Upload DXF drawing &amp; configure layer mapping</h2>
+  <form method="post" enctype="multipart/form-data" class="stack">
+    <div class="form-grid">
+      <label>AutoCAD DXF file (.dxf)
+        <input type="file" name="dxf_file" accept=".dxf" required>
+      </label>
+      <label>Scale override (metres per drawing unit, optional)
+        <input type="number" name="scale_to_m" min="0.00001" step="0.0001" placeholder="Leave blank to read $INSUNITS (e.g. 0.001 for mm)">
+      </label>
+    </div>
+    <div class="breakdown-box">
+      <span class="small muted"><strong>Configurable Layer Mapping (case-insensitive):</strong></span>
+      <div class="mini-grid" style="margin-top:8px">
+        {% for role, lname in layer_mapping.items() %}
+        <label>{{ role }} layer
+          <input name="layer_{{ role }}" value="{{ lname }}" required>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    <div><button class="button primary" type="submit">Extract DXF geometry for review →</button></div>
+  </form>
+</section>
+
+{% for b_entry in batches %}
+  {% set batch = b_entry.batch %}
+  <section class="panel">
+    <div class="section-head" style="margin-top:0">
+      <div>
+        <span class="eyebrow">BATCH #{{ batch.id }} · {{ batch.original_filename }}</span>
+        <h2>Extracted CAD Quantities — Review &amp; Approve</h2>
+      </div>
+      <span class="badge">{{ batch.unit_label }} (scale {{ batch.scale_to_m }} m/unit)</span>
+    </div>
+    <div class="note">
+      <strong>Scale &amp; Layers:</strong> {{ batch.scale_note }}<br>
+      <strong>Layers present in drawing:</strong> {{ b_entry.layers_found|join(", ") or "None" }}
+    </div>
+    {% if b_entry.warnings %}
+    <div class="missing-alert">
+      <strong>Extraction Warnings:</strong>
+      <ul style="margin:4px 0 0;padding-left:18px">
+        {% for w in b_entry.warnings %}
+        <li>{{ w }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if batch.items %}
+      {% for ex in batch.items %}
+      <div class="extract-card">
+        <div class="section-head" style="margin:0 0 8px">
+          <div>
+            <strong>{{ ex.role }}</strong> (Layer: <code>{{ ex.layer_name }}</code>) ·
+            {{ ex.entity_count }} entity(ies) ·
+            Total Length: <strong>{{ "%.3f"|format(ex.total_length_m) }} m</strong> ·
+            Total Area: <strong>{{ "%.3f"|format(ex.total_area_m2) }} m²</strong>
+          </div>
+          <span class="badge {{ 'add' if ex.status == 'approved' else ('deduct' if ex.status == 'rejected' else 'provisional') }}">
+            {{ ex.status|upper }}
+          </span>
+        </div>
+        <p class="small muted">Sample coordinates: {{ ex.coordinates_preview or "—" }}</p>
+
+        {% if ex.status == 'pending' %}
+        <form method="post" action="{{ url_for('approve_dxf_item', dxf_item_id=ex.id) }}" class="stack" style="margin-top:10px">
+          <div class="mini-grid">
+            <label style="grid-column:span 2">BOQ description
+              <input name="boq_description" value="{{ ex.suggested_description }} (from {{ ex.layer_name }})" required>
+            </label>
+            <label>Work section
+              <select name="work_section">
+                {% for ws in work_sections %}
+                <option value="{{ ws }}" {% if ex.role in ('FOOTING',) and ws == 'Substructure' %}selected{% endif %}>{{ ws }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Unit rate (₹)
+              <input type="number" name="rate" min="0" step="0.01" value="0">
+            </label>
+          </div>
+
+          {% if ex.role in ('WALL_EXT', 'WALL_INT') %}
+          <input type="hidden" name="activity" value="brick_masonry">
+          <input type="hidden" name="method" value="standard">
+          <div class="mini-grid">
+            <label>Nos<input type="number" name="nos" value="1" min="0.01" step="0.01" required></label>
+            <label>Extracted wall length (m)<input type="number" name="length" value="{{ ex.total_length_m }}" min="0.001" step="0.001" required></label>
+            <label>Wall thickness (m) *<input type="number" name="wall_thickness" min="0.01" step="0.001" placeholder="Enter e.g. 0.23" required></label>
+            <label>Wall height (m) *<input type="number" name="height" min="0.01" step="0.001" placeholder="Enter e.g. 3.0" required></label>
+          </div>
+          {% elif ex.role == 'COLUMN' %}
+          <input type="hidden" name="activity" value="rcc_columns">
+          <input type="hidden" name="shape" value="rectangular">
+          <div class="mini-grid">
+            <label>Column count<input type="number" name="nos" value="{{ ex.entity_count }}" min="1" step="1" required></label>
+            <label>Width b (m)<input type="number" name="breadth" value="{{ ex.avg_width_m or '' }}" min="0.01" step="0.001" required></label>
+            <label>Depth D (m)<input type="number" name="depth" value="{{ ex.avg_length_m or '' }}" min="0.01" step="0.001" required></label>
+            <label>Column height H (m) *<input type="number" name="height" min="0.01" step="0.001" placeholder="Enter e.g. 3.0" required></label>
+          </div>
+          {% elif ex.role == 'FOOTING' %}
+          <input type="hidden" name="activity" value="rcc_footings">
+          <input type="hidden" name="mode" value="rectangular">
+          <div class="mini-grid">
+            <label>Footing count<input type="number" name="nos" value="{{ ex.entity_count }}" min="1" step="1" required></label>
+            <label>Length L1 (m)<input type="number" name="length" value="{{ ex.avg_length_m or '' }}" min="0.01" step="0.001" required></label>
+            <label>Breadth B1 (m)<input type="number" name="breadth" value="{{ ex.avg_width_m or '' }}" min="0.01" step="0.001" required></label>
+            <label>Pad depth d1 (m) *<input type="number" name="depth" min="0.01" step="0.001" placeholder="Enter e.g. 0.35" required></label>
+          </div>
+          {% elif ex.role == 'SLAB' %}
+          <input type="hidden" name="activity" value="rcc_slabs">
+          <div class="mini-grid">
+            <label>Slab count / floors<input type="number" name="nos" value="1" min="1" step="1" required></label>
+            <label>Length (m)<input type="number" name="length" value="{{ ex.avg_length_m or '' }}" min="0.01" step="0.001" required></label>
+            <label>Breadth (m)<input type="number" name="breadth" value="{{ ex.avg_width_m or '' }}" min="0.01" step="0.001" required></label>
+            <label>Slab thickness (m) *<input type="number" name="thickness" min="0.01" step="0.001" placeholder="Enter e.g. 0.125" required></label>
+          </div>
+          {% else %}
+          <input type="hidden" name="activity" value="doors_windows">
+          <input type="hidden" name="mode" value="shutter_area">
+          <div class="mini-grid">
+            <label>Count (nos)<input type="number" name="nos" value="{{ ex.entity_count }}" min="1" step="1" required></label>
+            <label>Opening width (m) *<input type="number" name="width" value="{{ ex.avg_width_m or '' }}" min="0.01" step="0.001" placeholder="Enter width" required></label>
+            <label>Opening height (m) *<input type="number" name="height" min="0.01" step="0.001" placeholder="Enter height" required></label>
+          </div>
+          {% endif %}
+
+          <div class="actions">
+            <button class="button primary" type="submit">Approve &amp; Transfer to Measurement Book →</button>
+            <button class="button danger-outline" type="submit" formaction="{{ url_for('reject_dxf_item', dxf_item_id=ex.id) }}" formmethod="post" formnovalidate>Reject</button>
+          </div>
+        </form>
+        {% elif ex.status == 'approved' and ex.linked_item_id %}
+        <p class="small"><a class="link" href="{{ url_for('item_measurements', item_id=ex.linked_item_id) }}">View transferred Measurement Book item →</a></p>
+        {% endif %}
+      </div>
+      {% endfor %}
+    {% else %}
+      <p class="muted">No matching entities extracted in this batch.</p>
+    {% endif %}
+  </section>
+{% endfor %}
+{% endblock %}

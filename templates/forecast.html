@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% block title %}Cost Forecasting & Scenarios · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to estimate</a>
+<p class="eyebrow">STEP 6 · EXPLAINABLE ML COST FORECASTING &amp; SENSITIVITY</p>
+<h1>{{ project.name }} — Cost Forecasting</h1>
+<p class="muted">Combines early-stage regression benchmarking (<code>scikit-learn</code>) with transparent rate sensitivity on your verified BOQ.</p>
+
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>Transparency Disclosure:</strong> {{ ml_forecast.disclosure }}
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Verified Detailed BOQ Total</span>
+    <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
+    <small>
+      {% if totals.total_built_up_area > 0 %}
+        ₹{{ "{:,.2f}".format(totals.cost_per_sqm) }} / m² ({{ "%.2f"|format(totals.total_built_up_area) }} m²)
+      {% else %}
+        Area not set
+      {% endif %}
+    </small>
+  </div>
+  <div class="metric accent">
+    <span>ML Feasibility Benchmark ({{ ml_forecast.selected_model }})</span>
+    <strong>₹{{ "{:,.2f}".format(ml_forecast.predicted_total) }}</strong>
+    <small>₹{{ "{:,.2f}".format(ml_forecast.predicted_cost_per_sqm) }} / m²</small>
+  </div>
+  <div class="metric">
+    <span>95% Prediction Uncertainty Range</span>
+    <strong>₹{{ "{:,.0f}".format(ml_forecast.lower_bound) }} – ₹{{ "{:,.0f}".format(ml_forecast.upper_bound) }}</strong>
+    <small>Derived from hold-out RMSE (±1.96 × RMSE)</small>
+  </div>
+  <div class="metric">
+    <span>BOQ vs. ML Variance</span>
+    {% if ml_forecast.boq_minus_ml is not none %}
+    <strong>₹{{ "{:,.2f}".format(ml_forecast.boq_minus_ml) }}</strong>
+    <small>{{ "%+.2f"|format(ml_forecast.boq_diff_pct) }}% vs. ML benchmark</small>
+    {% else %}
+    <strong>—</strong>
+    <small>Add BOQ items to compare</small>
+    {% endif %}
+  </div>
+</div>
+
+<div class="two-col">
+  <section class="panel">
+    <h2>1. Early-stage ML prediction parameters</h2>
+    <form method="post" class="stack">
+      <div class="form-grid">
+        <label>Total built-up area (m²)
+          <input type="number" name="total_built_up_area_m2" min="10" max="50000" step="0.1" value="{{ form_vals.total_built_up_area_m2 }}" required>
+        </label>
+        <label>Number of floors
+          <input type="number" name="floors" min="1" max="50" step="1" value="{{ form_vals.floors }}" required>
+        </label>
+        <label>Location cost index (0.85–1.25)
+          <input type="number" name="location_cost_index" min="0.5" max="2.0" step="0.01" value="{{ form_vals.location_cost_index }}" required>
+        </label>
+        <label>Foundation type
+          <select name="foundation_type">
+            {% for ft in foundation_types %}
+            <option value="{{ ft }}" {% if form_vals.foundation_type == ft %}selected{% endif %}>{{ ft }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Finish grade
+          <select name="finish_grade">
+            {% for fg in finish_grades %}
+            <option value="{{ fg }}" {% if form_vals.finish_grade == fg %}selected{% endif %}>{{ fg }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Regression model
+          <select name="model_name">
+            <option value="">Best by Hold-Out RMSE</option>
+            {% for m in ml_forecast.model_metrics %}
+            <option value="{{ m.model_name }}" {% if form_vals.model_name == m.model_name %}selected{% endif %}>{{ m.model_name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Cement price index (1.0 = baseline)
+          <input type="number" name="cement_price_index" min="0.5" max="2.0" step="0.01" value="{{ form_vals.cement_price_index }}" required>
+        </label>
+        <label>Steel price index (1.0 = baseline)
+          <input type="number" name="steel_price_index" min="0.5" max="2.0" step="0.01" value="{{ form_vals.steel_price_index }}" required>
+        </label>
+      </div>
+      <div class="actions">
+        <button class="button primary" type="submit">Run ML cost benchmark →</button>
+        <a class="button" href="{{ url_for('ai_assistant', project_id=project.id) }}">Explain with Gemini AI →</a>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>2. Model evaluation on hold-out test set</h2>
+    <p class="muted small">Trained on {{ ml_forecast.train_count }} samples · Evaluated on {{ ml_forecast.test_count }} unseen test samples (80/20 split).</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Model</th><th class="num">Test MAE (₹)</th><th class="num">Test RMSE (₹)</th><th class="num">Test R²</th></tr></thead>
+        <tbody>
+          {% for m in ml_forecast.model_metrics %}
+          <tr class="{{ 'summary-row' if m.model_name == ml_forecast.selected_model else '' }}">
+            <td><strong>{{ m.model_name }}</strong> {% if m.model_name == ml_forecast.selected_model %}<span class="badge add">Active</span>{% endif %}</td>
+            <td class="num">₹{{ "{:,.2f}".format(m.test_mae) }}</td>
+            <td class="num">₹{{ "{:,.2f}".format(m.test_rmse) }}</td>
+            <td class="num">{{ "%.4f"|format(m.test_r2) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:18px">3. Factors explaining this prediction</h3>
+    <p class="small muted">Baseline (1 floor, Standard, Isolated, 1.00× indices): ₹{{ "{:,.2f}".format(ml_forecast.reference_baseline) }}</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Factor</th><th>Setting</th><th class="num">Impact vs. Baseline</th></tr></thead>
+        <tbody>
+          {% for f in ml_forecast.factors %}
+          <tr><td>{{ f.factor }}</td><td>{{ f.setting }}</td><td class="num">{{ "{:+,.2f}".format(f.impact_inr) }} ₹</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<section class="panel">
+  <h2>4. Cement &amp; steel price what-if sensitivity (ML benchmark)</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Price Shift</th><th class="num">Cement Shift Only</th><th class="num">Steel Shift Only</th><th class="num">Both Cement &amp; Steel Shift</th></tr></thead>
+      <tbody>
+        {% for row in ml_forecast.material_sensitivity %}
+        <tr class="{{ 'summary-row' if row.pct_change == 0 else '' }}">
+          <td>{{ "%+d"|format(row.pct_change) }}%</td>
+          <td class="num">₹{{ "{:,.2f}".format(row.cement_only_total) }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(row.steel_only_total) }}</td>
+          <td class="num"><strong>₹{{ "{:,.2f}".format(row.both_materials_total) }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>5. Detailed BOQ rate sensitivity scenarios (deterministic arithmetic)</h2>
+  <div class="scenario-grid">
+    {% for scenario in scenarios %}
+    <div class="panel" style="margin:0">
+      <span class="muted">{{ scenario.label }}</span>
+      <h2>₹{{ "{:,.2f}".format(scenario.value) }}</h2>
+      {% if totals.total_built_up_area > 0 %}
+        <p class="small muted">Cost/m²: ₹{{ "{:,.2f}".format(scenario.cost_per_sqm) }}</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

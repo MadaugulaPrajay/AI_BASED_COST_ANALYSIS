@@ -1,0 +1,436 @@
+{% extends "base.html" %}
+{% block title %}IS 1200 Quantity Engine · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<p class="eyebrow">STAGE 2 · IS 1200 QUANTITY ESTIMATION ENGINE</p>
+<h1>{{ project.name }} — Measurement Calculator</h1>
+<p class="muted">Enter measured drawing dimensions directly (no dimensions are assumed). Preview formulas and IS 1200 deductions, then save rows to the SQLite Measurement Book and BOQ.</p>
+
+{% set meta = activities[active_activity] %}
+{% macro fv(key, default='') %}{{ form_data.get(key, default) if form_data is not none else default }}{% endmacro %}
+{% macro render_openings(container_id, default_placeholder, w_label='Width (m)', h_label='Height (m)') %}
+<div id="{{ container_id }}">
+  {% if submitted_openings %}
+    {% for op in submitted_openings %}
+    <div class="opening-row">
+      <label>Label<input name="opening_label[]" value="{{ op.label }}" placeholder="{{ default_placeholder }}"></label>
+      <label>Nos<input type="number" name="opening_nos[]" min="0" step="0.01" value="{{ op.nos }}"></label>
+      <label>{{ w_label }}<input type="number" name="opening_width[]" min="0" step="0.001" value="{{ op.width }}" placeholder="m"></label>
+      <label>{{ h_label }}<input type="number" name="opening_height[]" min="0" step="0.001" value="{{ op.height }}" placeholder="m"></label>
+      <button type="button" class="button danger-outline" onclick="this.parentElement.remove()">Remove</button>
+    </div>
+    {% endfor %}
+  {% else %}
+    <div class="opening-row">
+      <label>Label<input name="opening_label[]" placeholder="{{ default_placeholder }}"></label>
+      <label>Nos<input type="number" name="opening_nos[]" min="0" step="0.01" value="1"></label>
+      <label>{{ w_label }}<input type="number" name="opening_width[]" min="0" step="0.001" placeholder="m"></label>
+      <label>{{ h_label }}<input type="number" name="opening_height[]" min="0" step="0.001" placeholder="m"></label>
+      <button type="button" class="button danger-outline" onclick="this.parentElement.remove()">Remove</button>
+    </div>
+  {% endif %}
+</div>
+{% endmacro %}
+
+<div class="estimator-layout">
+  <aside class="panel" style="margin:0;padding:14px">
+    <h2 style="font-size:15px;margin-bottom:10px">Construction activities (13)</h2>
+    <div class="activity-list">
+      {% for key, item_meta in activities.items() %}
+      <a class="activity-tab {{ 'active' if key == active_activity else '' }}"
+         href="{{ url_for('quantity_estimator', project_id=project.id, activity=key) }}">
+        {{ loop.index }}. {{ item_meta.name }}
+        <small>{{ item_meta.category }} · {{ item_meta.default_unit }}</small>
+      </a>
+      {% endfor %}
+    </div>
+  </aside>
+
+  <div>
+    <section class="panel" style="margin-top:0">
+      <div class="section-head" style="margin-top:0">
+        <div>
+          <span class="eyebrow">{{ meta.is_code }}</span>
+          <h2 style="margin:4px 0 0">{{ meta.name }}</h2>
+        </div>
+        <span class="badge">{{ meta.default_unit }}</span>
+      </div>
+      <div class="note" style="margin-top:8px"><strong>Measurement Rule:</strong> {{ meta.rule }}</div>
+
+      <form method="post" action="{{ url_for('quantity_estimator', project_id=project.id, activity=active_activity) }}" class="stack">
+        <input type="hidden" name="activity" value="{{ active_activity }}">
+
+        {% if active_activity == 'site_clearance' %}
+        <div class="mini-grid">
+          <label>Nos<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Length (m)<input type="number" name="length" min="0.0001" step="0.001" value="{{ fv('length') }}" placeholder="e.g. 12" required></label>
+          <label>Breadth (m)<input type="number" name="breadth" min="0.0001" step="0.001" value="{{ fv('breadth') }}" placeholder="e.g. 10" required></label>
+          <label>Working margin/side (m)<input type="number" name="extra_margin" min="0" step="0.01" value="{{ fv('extra_margin', '0') }}"></label>
+        </div>
+
+        {% elif active_activity in ['earthwork_excavation', 'pcc'] %}
+        {% set is_pcc = active_activity == 'pcc' %}
+        {% set m_val = fv('method', 'standard') %}
+        <label>Measurement method
+          <select name="method" data-method-toggle="wall-trench">
+            <option value="standard" {% if m_val == 'standard' %}selected{% endif %}>Standard Pit / Trench (No. × L × B × D)</option>
+            <option value="long_short_wall" {% if m_val == 'long_short_wall' %}selected{% endif %}>Long-Wall / Short-Wall Method (PWD)</option>
+            <option value="centre_line" {% if m_val == 'centre_line' %}selected{% endif %}>Centre-Line Method (with T / + junction deductions)</option>
+          </select>
+        </label>
+        <div class="form-grid" data-pane-group="wall-trench" data-pane-values="standard">
+          <label>Nos<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Length (m)<input type="number" name="length" min="0.0001" step="0.001" value="{{ fv('length') }}" required></label>
+          <label>Breadth / Width (m)<input type="number" name="breadth" min="0.0001" step="0.001" value="{{ fv('breadth') }}" required></label>
+        </div>
+        <div class="mini-grid" data-pane-group="wall-trench" data-pane-values="long_short_wall">
+          <label>Long wall count<input type="number" name="n_long" min="0" step="1" value="{{ fv('n_long', '2') }}"></label>
+          <label>Long wall C/C (m)<input type="number" name="long_cc" min="0.0001" step="0.001" value="{{ fv('long_cc') }}"></label>
+          <label>Short wall count<input type="number" name="n_short" min="0" step="1" value="{{ fv('n_short', '2') }}"></label>
+          <label>Short wall C/C (m)<input type="number" name="short_cc" min="0.0001" step="0.001" value="{{ fv('short_cc') }}"></label>
+        </div>
+        <div class="mini-grid" data-pane-group="wall-trench" data-pane-values="centre_line">
+          <label style="grid-column:span 2">Total centre-line length (m)<input type="number" name="total_centre_length" min="0.0001" step="0.001" value="{{ fv('total_centre_length') }}"></label>
+          <label>T-junctions<input type="number" name="t_junctions" min="0" step="1" value="{{ fv('t_junctions', '0') }}"></label>
+          <label>Cross (+) junctions<input type="number" name="cross_junctions" min="0" step="1" value="{{ fv('cross_junctions', '0') }}"></label>
+        </div>
+        <div class="form-grid">
+          <div data-pane-group="wall-trench" data-pane-values="long_short_wall,centre_line">
+            <label>{{ 'PCC bed width (m)' if is_pcc else 'Trench width (m)' }}
+              <input type="number" name="trench_width" min="0.0001" step="0.001" value="{{ fv('trench_width') }}">
+            </label>
+          </div>
+          <label>{{ 'PCC thickness (m)' if is_pcc else 'Excavation depth (m)' }}
+            <input type="number" name="{{ 'thickness' if is_pcc else 'depth' }}" min="0.0001" step="0.001" value="{{ fv('thickness' if is_pcc else 'depth') }}" required>
+          </label>
+        </div>
+
+        {% elif active_activity == 'rcc_footings' %}
+        {% set fm = fv('mode', 'rectangular') %}
+        <label>Footing type
+          <select name="mode" data-method-toggle="footing-mode">
+            <option value="rectangular" {% if fm == 'rectangular' %}selected{% endif %}>Rectangular Pad Footing (No. × L × B × D)</option>
+            <option value="sloped" {% if fm == 'sloped' %}selected{% endif %}>Sloped / Trapezoidal Footing (Pad + Frustum)</option>
+          </select>
+        </label>
+        <div class="mini-grid">
+          <label>Nos<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Base length L1 (m)<input type="number" name="length" min="0.0001" step="0.001" value="{{ fv('length') }}" required></label>
+          <label>Base breadth B1 (m)<input type="number" name="breadth" min="0.0001" step="0.001" value="{{ fv('breadth') }}" required></label>
+          <label>Pad depth d1 (m)<input type="number" name="depth" min="0.0001" step="0.001" value="{{ fv('depth') }}" required></label>
+        </div>
+        <div class="mini-grid" data-pane-group="footing-mode" data-pane-values="sloped">
+          <label>Top / pedestal L2 (m)<input type="number" name="top_length" min="0.0001" step="0.001" value="{{ fv('top_length') }}"></label>
+          <label>Top / pedestal B2 (m)<input type="number" name="top_breadth" min="0.0001" step="0.001" value="{{ fv('top_breadth') }}"></label>
+          <label>Slope height d2 (m)<input type="number" name="slope_depth" min="0.0001" step="0.001" value="{{ fv('slope_depth') }}"></label>
+        </div>
+
+        {% elif active_activity == 'rcc_columns' %}
+        {% set cs = fv('shape', 'rectangular') %}
+        <label>Column cross-section
+          <select name="shape" data-method-toggle="col-shape">
+            <option value="rectangular" {% if cs == 'rectangular' %}selected{% endif %}>Rectangular / Square Column</option>
+            <option value="circular" {% if cs == 'circular' %}selected{% endif %}>Circular Column (πd²/4 × H)</option>
+          </select>
+        </label>
+        <div class="mini-grid">
+          <label>Nos<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Column height H (m)<input type="number" name="height" min="0.0001" step="0.001" value="{{ fv('height') }}" required></label>
+          <div data-pane-group="col-shape" data-pane-values="rectangular">
+            <label>Width b (m)<input type="number" name="breadth" min="0.0001" step="0.001" value="{{ fv('breadth') }}"></label>
+          </div>
+          <div data-pane-group="col-shape" data-pane-values="rectangular">
+            <label>Depth D (m)<input type="number" name="depth" min="0.0001" step="0.001" value="{{ fv('depth') }}"></label>
+          </div>
+          <div data-pane-group="col-shape" data-pane-values="circular">
+            <label>Diameter d (m)<input type="number" name="diameter" min="0.0001" step="0.001" value="{{ fv('diameter') }}"></label>
+          </div>
+        </div>
+
+        {% elif active_activity == 'rcc_beams' %}
+        <div class="mini-grid">
+          <label>Nos<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Clear span L (m)<input type="number" name="clear_span" min="0.0001" step="0.001" value="{{ fv('clear_span') }}" required></label>
+          <label>Beam width b (m)<input type="number" name="breadth" min="0.0001" step="0.001" value="{{ fv('breadth') }}" required></label>
+          <label>Rib depth below slab (m)<input type="number" name="rib_depth" min="0.0001" step="0.001" value="{{ fv('rib_depth') }}" required></label>
+        </div>
+
+        {% elif active_activity == 'rcc_slabs' %}
+        <div class="mini-grid">
+          <label>Nos (floors/slabs)<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Length (m)<input type="number" name="length" min="0.0001" step="0.001" value="{{ fv('length') }}" required></label>
+          <label>Breadth (m)<input type="number" name="breadth" min="0.0001" step="0.001" value="{{ fv('breadth') }}" required></label>
+          <label>Thickness (m)<input type="number" name="thickness" min="0.0001" step="0.001" value="{{ fv('thickness') }}" placeholder="e.g. 0.125" required></label>
+        </div>
+        <div class="breakdown-box">
+          <div class="section-head" style="margin:0 0 8px">
+            <strong class="small">Slab cutouts / staircase openings (optional; ≤ 0.10 m² not deducted)</strong>
+            <button type="button" class="button" onclick="addOpeningRow('slab-openings')">+ Add cutout</button>
+          </div>
+          {{ render_openings('slab-openings', 'e.g. Staircase cutout', 'Length (m)', 'Breadth (m)') }}
+        </div>
+
+        {% elif active_activity == 'reinforcement' %}
+        {% set rm = fv('mode', 'bar_length') %}
+        <label>Measurement basis
+          <select name="mode" data-method-toggle="rebar-mode">
+            <option value="bar_length" {% if rm == 'bar_length' %}selected{% endif %}>Bar Count &amp; Length (IS 1200 Part 8: d²/162 kg/m)</option>
+            <option value="steel_ratio" {% if rm == 'steel_ratio' %}selected{% endif %}>Preliminary Steel Ratio (RCC Volume × kg/m³)</option>
+          </select>
+        </label>
+        <div class="mini-grid" data-pane-group="rebar-mode" data-pane-values="bar_length">
+          <label>Number of bars<input type="number" name="nos" min="0.0001" step="1" value="{{ fv('nos', '1') }}"></label>
+          <label>Bar diameter Ø (mm)<input type="number" name="diameter_mm" min="4" step="1" value="{{ fv('diameter_mm') }}" placeholder="e.g. 12"></label>
+          <label>Bar length (m)<input type="number" name="bar_length_m" min="0.0001" step="0.001" value="{{ fv('bar_length_m') }}" placeholder="e.g. 11.5"></label>
+        </div>
+        <div class="form-grid" data-pane-group="rebar-mode" data-pane-values="steel_ratio">
+          <label>RCC concrete volume (m³)<input type="number" name="rcc_volume_m3" min="0.0001" step="0.001" value="{{ fv('rcc_volume_m3') }}"></label>
+          <label>Steel ratio (kg/m³)<input type="number" name="steel_kg_per_m3" min="0.0001" step="0.1" value="{{ fv('steel_kg_per_m3') }}" placeholder="e.g. 110"></label>
+        </div>
+
+        {% elif active_activity == 'brick_masonry' %}
+        {% set bm = fv('method', 'standard') %}
+        <label>Masonry measurement method
+          <select name="method" data-method-toggle="masonry-mode">
+            <option value="standard" {% if bm == 'standard' %}selected{% endif %}>Standard Wall (No. × L × Thickness × H) in m³</option>
+            <option value="long_short_wall" {% if bm == 'long_short_wall' %}selected{% endif %}>Long-Wall / Short-Wall Method in m³</option>
+            <option value="centre_line" {% if bm == 'centre_line' %}selected{% endif %}>Centre-Line Method in m³</option>
+            <option value="half_brick" {% if bm == 'half_brick' %}selected{% endif %}>Half-Brick Partition Wall (No. × L × H) in m²</option>
+          </select>
+        </label>
+        <div class="form-grid" data-pane-group="masonry-mode" data-pane-values="standard,half_brick">
+          <label>Number of walls<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}"></label>
+          <label>Wall length (m)<input type="number" name="length" min="0.0001" step="0.001" value="{{ fv('length') }}"></label>
+        </div>
+        <div class="mini-grid" data-pane-group="masonry-mode" data-pane-values="long_short_wall">
+          <label>Long wall count<input type="number" name="n_long" min="0" step="1" value="{{ fv('n_long', '2') }}"></label>
+          <label>Long wall C/C (m)<input type="number" name="long_cc" min="0.0001" step="0.001" value="{{ fv('long_cc') }}"></label>
+          <label>Short wall count<input type="number" name="n_short" min="0" step="1" value="{{ fv('n_short', '2') }}"></label>
+          <label>Short wall C/C (m)<input type="number" name="short_cc" min="0.0001" step="0.001" value="{{ fv('short_cc') }}"></label>
+        </div>
+        <div class="mini-grid" data-pane-group="masonry-mode" data-pane-values="centre_line">
+          <label style="grid-column:span 2">Total centre-line length (m)<input type="number" name="total_centre_length" min="0.0001" step="0.001" value="{{ fv('total_centre_length') }}"></label>
+          <label>T-junctions<input type="number" name="t_junctions" min="0" step="1" value="{{ fv('t_junctions', '0') }}"></label>
+          <label>Cross (+) junctions<input type="number" name="cross_junctions" min="0" step="1" value="{{ fv('cross_junctions', '0') }}"></label>
+        </div>
+        <div class="form-grid">
+          <div data-pane-group="masonry-mode" data-pane-values="standard,long_short_wall,centre_line">
+            <label>Wall thickness (m)<input type="number" name="wall_thickness" min="0.0001" step="0.001" value="{{ fv('wall_thickness') }}" placeholder="e.g. 0.23"></label>
+          </div>
+          <label>Wall height (m)<input type="number" name="height" min="0.0001" step="0.001" value="{{ fv('height') }}" placeholder="e.g. 3.0" required></label>
+        </div>
+        <div class="breakdown-box">
+          <div class="section-head" style="margin:0 0 8px">
+            <strong class="small">Door / window / lintel deductions (IS 1200 Part 3: ≤ 0.10 m² not deducted)</strong>
+            <button type="button" class="button" onclick="addOpeningRow('masonry-openings')">+ Add opening</button>
+          </div>
+          {{ render_openings('masonry-openings', 'e.g. Door D1') }}
+        </div>
+
+        {% elif active_activity == 'plastering' %}
+        <div class="mini-grid">
+          <label>Wall count<input type="number" name="wall_nos" min="0.0001" step="0.01" value="{{ fv('wall_nos', '1') }}"></label>
+          <label>Wall length (m)<input type="number" name="wall_length" min="0.0001" step="0.001" value="{{ fv('wall_length') }}" placeholder="optional if ceiling only"></label>
+          <label>Wall height (m)<input type="number" name="wall_height" min="0.0001" step="0.001" value="{{ fv('wall_height') }}"></label>
+          <label>Wall faces
+            <select name="faces">
+              <option value="2" {% if fv('faces', '2') == '2' %}selected{% endif %}>2 (Both faces)</option>
+              <option value="1" {% if fv('faces') == '1' %}selected{% endif %}>1 (Single face)</option>
+            </select>
+          </label>
+        </div>
+        <div class="mini-grid">
+          <label>Ceiling count<input type="number" name="ceiling_nos" min="0" step="1" value="{{ fv('ceiling_nos', '0') }}"></label>
+          <label>Ceiling length (m)<input type="number" name="ceiling_length" min="0.0001" step="0.001" value="{{ fv('ceiling_length') }}"></label>
+          <label>Ceiling breadth (m)<input type="number" name="ceiling_breadth" min="0.0001" step="0.001" value="{{ fv('ceiling_breadth') }}"></label>
+          <label>Reveal width if >3 m² (m)<input type="number" name="reveal_width" min="0" step="0.001" value="{{ fv('reveal_width', '0') }}"></label>
+        </div>
+        <div class="form-grid">
+          <label>Opening deduction rule
+            <select name="deduction_mode">
+              <option value="is1200" {% if fv('deduction_mode', 'is1200') == 'is1200' %}selected{% endif %}>IS 1200 Part 12 (≤0.5 nil · 0.5–3.0 one face · &gt;3.0 full)</option>
+              <option value="full_net" {% if fv('deduction_mode') == 'full_net' %}selected{% endif %}>Full Net Opening Deduction</option>
+            </select>
+          </label>
+          <label class="check-inline" style="align-self:end;padding-bottom:10px">
+            <input type="checkbox" name="frame_full_wall" value="1" {% if fv('frame_full_wall') %}checked{% endif %}>
+            Frame spans full wall thickness (deduct both faces)
+          </label>
+        </div>
+        <div class="breakdown-box">
+          <div class="section-head" style="margin:0 0 8px">
+            <strong class="small">Openings in plastered walls</strong>
+            <button type="button" class="button" onclick="addOpeningRow('plaster-openings')">+ Add opening</button>
+          </div>
+          {{ render_openings('plaster-openings', 'e.g. Window W1') }}
+        </div>
+
+        {% elif active_activity == 'flooring' %}
+        {% set flm = fv('mode', 'floor_area') %}
+        <label>Flooring / skirting mode
+          <select name="mode" data-method-toggle="floor-mode">
+            <option value="floor_area" {% if flm == 'floor_area' %}selected{% endif %}>Floor Finish Area (No. × L × B) in m²</option>
+            <option value="skirting_m" {% if flm == 'skirting_m' %}selected{% endif %}>Skirting Length (2×(L+B) − Doors) in running m</option>
+            <option value="skirting_m2" {% if flm == 'skirting_m2' %}selected{% endif %}>Dado / Skirting Area in m²</option>
+          </select>
+        </label>
+        <div class="mini-grid">
+          <label>Number of rooms<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Room length (m)<input type="number" name="length" min="0.0001" step="0.001" value="{{ fv('length') }}" required></label>
+          <label>Room breadth (m)<input type="number" name="breadth" min="0.0001" step="0.001" value="{{ fv('breadth') }}" required></label>
+          <div data-pane-group="floor-mode" data-pane-values="floor_area">
+            <label>Deduct area (m²)<input type="number" name="deduct_area" min="0" step="0.001" value="{{ fv('deduct_area', '0') }}"></label>
+          </div>
+          <div data-pane-group="floor-mode" data-pane-values="skirting_m,skirting_m2">
+            <label>Total door width deduct (m)<input type="number" name="door_deduction_width" min="0" step="0.01" value="{{ fv('door_deduction_width', '0') }}"></label>
+          </div>
+        </div>
+        <div class="form-grid" data-pane-group="floor-mode" data-pane-values="skirting_m2">
+          <label>Skirting / dado height (m)<input type="number" name="skirting_height" min="0.0001" step="0.001" value="{{ fv('skirting_height') }}" placeholder="e.g. 0.15 or 1.20"></label>
+        </div>
+
+        {% elif active_activity == 'painting' %}
+        {% set pm = fv('mode', 'wall_ceiling') %}
+        <label>Surface type
+          <select name="mode" data-method-toggle="paint-mode">
+            <option value="wall_ceiling" {% if pm == 'wall_ceiling' %}selected{% endif %}>Walls / Ceilings (with IS 1200 opening deductions)</option>
+            <option value="joinery_factor" {% if pm == 'joinery_factor' %}selected{% endif %}>Doors / Windows / Grills (IS 1200 Part 15 multiplying factor)</option>
+          </select>
+        </label>
+        <div class="mini-grid">
+          <label>Nos<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <label>Length / Width (m)<input type="number" name="length" min="0.0001" step="0.001" value="{{ fv('length') }}" required></label>
+          <label>Height / Breadth (m)<input type="number" name="height" min="0.0001" step="0.001" value="{{ fv('height') }}" required></label>
+          <div data-pane-group="paint-mode" data-pane-values="wall_ceiling">
+            <label>Faces
+              <select name="faces">
+                <option value="1" {% if fv('faces', '1') == '1' %}selected{% endif %}>1 face</option>
+                <option value="2" {% if fv('faces') == '2' %}selected{% endif %}>2 faces</option>
+              </select>
+            </label>
+          </div>
+          <div data-pane-group="paint-mode" data-pane-values="joinery_factor">
+            <label>Coefficient (IS 1200 Part 15)
+              <input type="number" name="factor" min="0.01" step="0.01" value="{{ fv('factor', '1.30') }}" list="paint-coeff-presets">
+              <datalist id="paint-coeff-presets">
+                {% for val, label in painting_coefficients %}
+                <option value="{{ val }}">{{ label }}</option>
+                {% endfor %}
+              </datalist>
+            </label>
+          </div>
+        </div>
+        <div class="breakdown-box" data-pane-group="paint-mode" data-pane-values="wall_ceiling">
+          <div class="section-head" style="margin:0 0 8px">
+            <strong class="small">Openings on painted wall (IS 1200 Part 12 / 15)</strong>
+            <button type="button" class="button" onclick="addOpeningRow('paint-openings')">+ Add opening</button>
+          </div>
+          <label style="margin-bottom:8px">Deduction rule
+            <select name="deduction_mode">
+              <option value="is1200" {% if fv('deduction_mode', 'is1200') == 'is1200' %}selected{% endif %}>IS 1200 Standard (≤0.5 nil · 0.5–3.0 one face · &gt;3.0 full)</option>
+              <option value="full_net" {% if fv('deduction_mode') == 'full_net' %}selected{% endif %}>Full Net Deduction</option>
+            </select>
+          </label>
+          {{ render_openings('paint-openings', 'e.g. Door D1') }}
+        </div>
+
+        {% elif active_activity == 'doors_windows' %}
+        {% set dwm = fv('mode', 'shutter_area') %}
+        <label>Measurement basis
+          <select name="mode" data-method-toggle="dw-mode">
+            <option value="shutter_area" {% if dwm == 'shutter_area' %}selected{% endif %}>Shutter / Opening Area (No. × W × H) in m²</option>
+            <option value="count" {% if dwm == 'count' %}selected{% endif %}>Schedule Count in no.</option>
+            <option value="timber_frame" {% if dwm == 'timber_frame' %}selected{% endif %}>Timber Frame / Chaukhat Volume in m³</option>
+          </select>
+        </label>
+        <div class="mini-grid">
+          <label>Nos<input type="number" name="nos" min="0.0001" step="0.01" value="{{ fv('nos', '1') }}" required></label>
+          <div data-pane-group="dw-mode" data-pane-values="shutter_area,timber_frame">
+            <label>Opening width W (m)<input type="number" name="width" min="0.0001" step="0.001" value="{{ fv('width') }}"></label>
+          </div>
+          <div data-pane-group="dw-mode" data-pane-values="shutter_area,timber_frame">
+            <label>Opening height H (m)<input type="number" name="height" min="0.0001" step="0.001" value="{{ fv('height') }}"></label>
+          </div>
+        </div>
+        <div class="mini-grid" data-pane-group="dw-mode" data-pane-values="timber_frame">
+          <label>Frame width b (m)<input type="number" name="frame_width" min="0.0001" step="0.001" value="{{ fv('frame_width') }}" placeholder="e.g. 0.10"></label>
+          <label>Frame thickness t (m)<input type="number" name="frame_thickness" min="0.0001" step="0.001" value="{{ fv('frame_thickness') }}" placeholder="e.g. 0.075"></label>
+          <label>Horn allowance/side (m)<input type="number" name="horn_allowance" min="0" step="0.01" value="{{ fv('horn_allowance', '0') }}"></label>
+          <label class="check-inline" style="align-self:end;padding-bottom:10px">
+            <input type="checkbox" name="include_sill" value="1" {% if fv('include_sill') %}checked{% endif %}>
+            Include bottom sill member
+          </label>
+        </div>
+        {% endif %}
+
+        <hr style="border:0;border-top:1px solid var(--line);margin:4px 0">
+        <div class="form-grid">
+          <label>BOQ target
+            <select name="target_item_id">
+              <option value="">Create new BOQ item</option>
+              {% for mitem in measured_items %}
+              <option value="{{ mitem.id }}" {% if fv('target_item_id') == (mitem.id|string) %}selected{% endif %}>
+                Append to #{{ mitem.id }} · {{ mitem.description }} ({{ mitem.unit }})
+              </option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>New BOQ item description (optional)
+            <input name="boq_description" maxlength="200" value="{{ fv('boq_description', meta.name) }}">
+          </label>
+          <label>Unit rate (₹ / {{ preview.unit if preview else meta.default_unit }})
+            <input type="number" name="rate" min="0" step="0.01" value="{{ fv('rate', '0') }}">
+          </label>
+        </div>
+        <div class="actions">
+          <button class="button" type="submit" name="action" value="preview">Calculate preview</button>
+          <button class="button primary" type="submit" name="action" value="save">Calculate &amp; save to Measurement Book + BOQ →</button>
+        </div>
+      </form>
+    </section>
+
+    {% if preview %}
+    <section class="panel" style="border-color:var(--blue)">
+      <div class="section-head" style="margin-top:0">
+        <div>
+          <span class="eyebrow">CALCULATION PREVIEW · {{ preview.is_code }}</span>
+          <h2>{{ preview.activity_name }} — {{ preview.summary_formula }}</h2>
+        </div>
+        <span class="badge add">Net: {{ "%.3f"|format(preview.net_quantity) }} {{ preview.unit }}</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Sub-description</th>
+              <th>Method</th>
+              <th>Sign</th>
+              <th>Formula</th>
+              <th class="num">Qty ({{ preview.unit }})</th>
+              <th>IS 1200 Rule</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in preview.rows %}
+            <tr class="{{ 'deduct-row' if row.is_deduction else '' }}">
+              <td>{{ loop.index }}</td>
+              <td>{{ row.sub_description }}</td>
+              <td>{{ row.method }}</td>
+              <td><span class="badge {{ 'deduct' if row.is_deduction else 'add' }}">{{ "Deduct" if row.is_deduction else "Add" }}</span></td>
+              <td><code>{{ row.formula_display }}</code></td>
+              <td class="num"><strong>{{ "%.3f"|format(row.computed_quantity) }}</strong></td>
+              <td class="small muted">{{ row.is_rule }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="small muted" style="margin-top:10px">{{ preview.rule_notes }}</p>
+    </section>
+    {% endif %}
+  </div>
+</div>
+
+<script src="{{ url_for('static', filename='js/estimator.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}Measurement Book · {{ item.description }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=item.project_id) }}">← Back to BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">MEASUREMENT BOOK · {{ item.project.name }} · {{ item.category }}</p>
+    <h1>{{ item.description }}</h1>
+    <p class="muted">{{ item.measurement_notes or "Multi-row measurement sheet synced automatically to project BOQ" }}</p>
+  </div>
+  <div class="actions">
+    <a class="button primary" href="{{ url_for('quantity_estimator', project_id=item.project_id) }}">Open IS 1200 Quantity Engine →</a>
+    <a class="button" href="{{ url_for('item_rate_analysis', item_id=item.id) }}">Rate Analysis →</a>
+    <a class="button" href="{{ url_for('edit_item', item_id=item.id) }}">Edit rate / unit</a>
+  </div>
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Gross additions</span>
+    <strong>{{ "%.3f"|format(summary.gross) }} {{ item.unit }}</strong>
+    <small>{{ summary.row_count }} MB row(s)</small>
+  </div>
+  <div class="metric">
+    <span>Total deductions</span>
+    <strong>−{{ "%.3f"|format(summary.deduction) }} {{ item.unit }}</strong>
+    <small>Openings / junctions / cutouts</small>
+  </div>
+  <div class="metric accent">
+    <span>Net BOQ quantity</span>
+    <strong>{{ "%.3f"|format(item.quantity) }} {{ item.unit }}</strong>
+    <small>Method: {{ item.measurement_method }}</small>
+  </div>
+  <div class="metric">
+    <span>Item amount (Rate: ₹{{ "{:,.2f}".format(item.rate) }})</span>
+    <strong>₹{{ "{:,.2f}".format(item.amount) }}</strong>
+    <small>Synced to project total</small>
+  </div>
+</div>
+
+{% if summary.row_count == 0 and item.item_type == 'Measured' and item.quantity > 0 %}
+<div class="note" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+  <span>This item currently has a single initial quantity (<strong>{{ "%.3f"|format(item.quantity) }} {{ item.unit }}</strong>) and no Measurement Book rows yet.</span>
+  <form method="post" action="{{ url_for('seed_measurement_row', item_id=item.id) }}">
+    <button class="button" type="submit">Convert initial entry to MB Row 1</button>
+  </form>
+</div>
+{% endif %}
+
+<section class="panel">
+  <div class="section-head">
+    <h2>Recorded measurement rows</h2>
+    <span class="muted">{{ item.measurement_rows|length }} row(s)</span>
+  </div>
+  {% if item.measurement_rows %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Sub-description</th>
+          <th>Method</th>
+          <th>Sign</th>
+          <th class="num">Nos</th>
+          <th class="num">L</th>
+          <th class="num">B</th>
+          <th class="num">D / H</th>
+          <th class="num">Factor</th>
+          <th>Formula</th>
+          <th class="num">Qty ({{ item.unit }})</th>
+          <th>IS 1200 Rule</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in item.measurement_rows %}
+        <tr class="{{ 'deduct-row' if row.is_deduction else '' }}">
+          <td>{{ loop.index }}</td>
+          <td>{{ row.sub_description }}</td>
+          <td>{{ row.method }}</td>
+          <td>
+            <span class="badge {{ 'deduct' if row.is_deduction else 'add' }}">
+              {{ "Deduct" if row.is_deduction else "Add" }}
+            </span>
+          </td>
+          <td class="num">{{ "%.2f"|format(row.nos) if row.nos is not none else "—" }}</td>
+          <td class="num">{{ "%.3f"|format(row.length) if row.length is not none else "—" }}</td>
+          <td class="num">{{ "%.3f"|format(row.breadth) if row.breadth is not none else "—" }}</td>
+          <td class="num">{{ "%.3f"|format(row.depth) if row.depth is not none else "—" }}</td>
+          <td class="num">{{ "%.3f"|format(row.multiplier) if row.multiplier != 1.0 else "1.0" }}</td>
+          <td><code>{{ row.formula_display }}</code></td>
+          <td class="num"><strong>{{ "%.3f"|format(row.computed_quantity) }}</strong></td>
+          <td class="small muted">{{ row.is_rule or "—" }}</td>
+          <td>
+            <form method="post" action="{{ url_for('delete_measurement_row', row_id=row.id) }}">
+              <button class="link danger" type="submit">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        <tr class="summary-row">
+          <td colspan="10" class="num">Gross additions</td>
+          <td class="num">{{ "%.3f"|format(summary.gross) }}</td>
+          <td colspan="2"></td>
+        </tr>
+        <tr class="summary-row">
+          <td colspan="10" class="num">Total deductions</td>
+          <td class="num">−{{ "%.3f"|format(summary.deduction) }}</td>
+          <td colspan="2"></td>
+        </tr>
+        <tr class="summary-row">
+          <td colspan="10" class="num">Net quantity ({{ item.unit }})</td>
+          <td class="num">{{ "%.3f"|format(summary.net) }}</td>
+          <td colspan="2"></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No Measurement Book rows recorded yet. Add a row below or generate rows via the IS 1200 Quantity Engine.</p>
+  {% endif %}
+</section>
+
+{% if item.item_type == 'Measured' %}
+<section class="panel">
+  <h2>Add measurement or deduction row</h2>
+  <p class="muted small">Enter <strong>Nos × Length × Breadth × Depth</strong> (leave unused dimensions blank; optional Factor multiplies area/weight).</p>
+  <form method="post" action="{{ url_for('add_measurement_row', item_id=item.id) }}" class="stack">
+    <div class="form-grid">
+      <label>Sub-description
+        <input name="sub_description" maxlength="200" placeholder="e.g. Ground floor long walls / Deduct Door D1" required>
+      </label>
+      <label>Entry type
+        <select name="row_sign">
+          <option value="add">Addition (+)</option>
+          <option value="deduct">Deduction (−)</option>
+        </select>
+      </label>
+    </div>
+    <div class="mini-grid">
+      <label>Nos<input type="number" name="nos" min="0" step="0.01" placeholder="1"></label>
+      <label>Length (m)<input type="number" name="length" min="0" step="0.001" placeholder="m"></label>
+      <label>Breadth (m)<input type="number" name="breadth" min="0" step="0.001" placeholder="m"></label>
+      <label>Depth / Height (m)<input type="number" name="depth" min="0" step="0.001" placeholder="m"></label>
+    </div>
+    <div class="form-grid">
+      <label>Factor / Multiplier (optional)
+        <input type="number" name="multiplier" min="0.0001" step="0.0001" value="1">
+      </label>
+      <label>Method label
+        <input name="method" maxlength="60" value="Standard (L×B×D)">
+      </label>
+      <label class="full">IS 1200 Rule reference (optional)
+        <input name="is_rule" maxlength="200" placeholder="e.g. IS 1200 (Part 3): Opening > 0.10 m² deducted in full">
+      </label>
+    </div>
+    <div><button class="button primary" type="submit">Add row &amp; update BOQ</button></div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

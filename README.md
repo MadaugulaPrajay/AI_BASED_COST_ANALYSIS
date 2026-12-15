@@ -1,0 +1,104 @@
+# AI-Based Construction Estimation & Cost Analysis System
+
+A Flask + SQLite web application for civil engineering quantity takeoff, IS 1200 Measurement Book calculations, resource-based rate analysis, IS 2502 Bar Bending Schedule (BBS), AutoCAD `.dxf` extraction, Explainable ML cost forecasting (`scikit-learn`), and an Explainable Gemini AI Construction Assistant.
+
+## Requirements
+- Python 3.10 or newer
+- Internet connection for package installation and optional Gemini AI features
+- Google Gemini API key (optional, for AI Assistant — get one from Google AI Studio)
+
+## Run on Windows
+1. Clone the repository and open the project folder:
+   ```powershell
+   git clone https://github.com/MadaugulaPrajay/AI_BASED_COST_ANALYSIS.git
+   cd AI_BASED_COST_ANALYSIS
+   ```
+   *(If running from the downloaded archive locally, open PowerShell inside `construction_cost_analysis`.)*
+2. Create and activate a virtual environment:
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\activate
+   ```
+3. Install dependencies:
+   ```powershell
+   pip install -r requirements.txt
+   ```
+4. Configure environment variables for the Gemini AI Assistant (optional for offline engineering modules):
+   ```powershell
+   copy .env.example .env
+   ```
+   Edit `.env` and replace `your_gemini_api_key_here` with your real API key (`.env` is gitignored and never committed).
+5. Start the application:
+   ```powershell
+   python app.py
+   ```
+6. Open `http://127.0.0.1:5000` in your browser.
+
+## Run automated tests
+```powershell
+.venv\Scripts\python.exe -m pytest -v
+```
+
+## Excel import template
+Use `static/sample_measurements.xlsx`. Row 1 must contain at least:
+`Description | Category | Unit | Quantity | Rate`
+Optional columns matched by heading name:
+`Item Type | Nos | Length | Breadth | Depth | Notes`
+The application currently accepts `.xlsx` files only.
+
+## Current calculation conventions
+- Total built-up area = `built_up_area (per floor) × floors`.
+- Item amount = `quantity × rate`. For `Measured` items with breakdown dimensions (`Nos`, `Length`, `Breadth`, `Depth`), `quantity` is computed from the entered dimensions.
+- Items are separated into **Measured**, **Provisional**, and **Lump-Sum** subtotals, summed to **Direct items subtotal**.
+- Contingency %, Overheads %, and Contractor profit % are configurable per project (defaults: `3%`, `5%`, `10%` of direct items subtotal).
+- GST % is configurable per project (default: `18%` on the pre-tax total: `subtotal + contingency + overheads + contractor profit`).
+- Cost per m² = `grand_total / total_built_up_area`.
+
+## Implemented engineering modules (Stages 1 to 6)
+- **Stage 1 — Project & BOQ foundation:** Total built-up area (`area_per_floor × floors`), configurable Contingency / Overheads / Contractor Profit / GST, separated `Measured`, `Provisional`, and `Lump-Sum` subtotals, Excel import/export, and PDF export.
+- **Stage 2 — IS 1200 Measurement Book & Quantity Estimation Engine (`/projects/<id>/estimator`, `/items/<id>/measurements`):**
+  - Multi-row Measurement Book stored in SQLite (`measurement_row`) and synced automatically to BOQ item quantities and amounts.
+  - Covers all 13 activities: Site clearance, Earthwork excavation, PCC, RCC footings (rectangular & sloped frustum), RCC columns (rectangular & circular), RCC beams, RCC slabs (with cutout deductions), Reinforcement (`d²/162` & preliminary `kg/m³`), Brick masonry (Standard, Long-Wall/Short-Wall, Centre-Line, Half-brick, `>0.10 m²` deductions), Plastering (`IS 1200 Part 12` three-tier opening rules), Flooring & skirting, Painting (`IS 1200 Part 15` coefficients), and Doors & windows (shutter area, count, timber frames).
+- **Stage 3 — Material, Labour & Resource-Based Rate Analysis (`/items/<id>/rate-analysis`, `/projects/<id>/resources`):**
+  - Per-item resource breakup for Material (cement bags, sand m³, coarse aggregate m³, steel kg/tonnes, bricks nos., etc.), Labour (mason, helper, bar bender, bhisti, carpenter, painter), and Equipment, with wastage %, transportation, other charges, overheads, contractor profit, and separately configurable taxes.
+  - Editable project Local Market Rates and SOR Rates (sample defaults are clearly marked as demonstration placeholders until local/official SOR rates are entered).
+  - Project-wide **Total Material, Labour & Equipment Requirement Statement** aggregated across all rate-analysed BOQ items and exported in Excel (4 core worksheets, plus a 5th `Bar Bending Schedule` worksheet when BBS entries exist) and PDF.
+- **Stage 3B — Explainable Gemini AI Assistant (`/projects/<id>/assistant`):**
+  - Uses the official `google-genai` SDK reading `GEMINI_API_KEY` and `GEMINI_MODEL` securely from `.env` (`load_dotenv()`), with configurable daily usage limits (`GEMINI_DAILY_LIMIT`) and error handling.
+  - Predefined allowlisted function calling (`ai_tools.py`) to inspect live SQLite BOQ, Measurement Book, resource requirements, Local vs. SOR comparison, and Python `quantity_engine` previews without arbitrary SQL/code execution.
+  - Natural-language building extraction requires explicit engineer review and approval before computing/saving via the Python IS 1200 engine. Every response displays information used, assumptions, reasoning, missing information/uncertainty, and an advisory warning.
+- **Stage 4 — Bar Bending Schedule (BBS) & Structured BOQ / Abstract Estimate (`/projects/<id>/bbs`, `/projects/<id>/boq`):**
+  - IS 2502 / SP 34 bar cutting length calculations (cover deductions, 45°=1d, 90°=2d, 135°=3d bend deductions, hooks, laps, cranked slab bars `0.42 × crank_depth`, and `d²/162` kg/m unit weight) across Footings, Columns, Beams, and Slabs, with diameter-wise and member-wise summaries.
+  - Syncs verified BBS total steel weight (`kg`) into the project's Reinforcement BOQ & Measurement Book, and exports standalone BBS Excel (`.xlsx`) and PDF reports.
+  - Structured BOQ and Abstract Estimate separating **Substructure**, **Superstructure**, **Site & External**, and **MEP & Provisional** sections alongside category-wise cost summaries.
+- **Stage 5 — AutoCAD DXF Drawing Integration (`/projects/<id>/dxf`):**
+  - Powered by `ezdxf` with configurable layer mapping (`WALL_EXT`, `WALL_INT`, `COLUMN`, `FOOTING`, `DOOR`, `WINDOW`, `SLAB`), `$INSUNITS` detection / explicit scale override, and warnings for unitless drawings or unsupported entities.
+  - Requires explicit engineer review (Approve / Reject per extracted item) before creating Measurement Book rows and BOQ items. Includes a downloadable sample G+2 floor plan `.dxf` for testing.
+- **Stage 6 — Explainable AI / ML Cost Forecasting (`/projects/<id>/forecast`):**
+  - Trains and compares 3 `scikit-learn` regression models (`Ridge Regression`, `Random Forest`, `Gradient Boosting`) on a documented normative Indian residential benchmark dataset (`data/residential_benchmark_cost_data.csv`, 80/20 hold-out test split reporting `MAE`, `RMSE`, and `R²`).
+  - **Honest Dataset Disclosure:** The bundled CSV is an engineered synthetic normative benchmark dataset for demonstration and early-stage budgeting — it is *not* private historical contractor tender data.
+  - Displays ±1.96×RMSE uncertainty bounds, feature factor impacts, cement/steel price what-if sensitivity, and side-by-side comparison against the project's verified Python BOQ grand total.
+
+## Project structure
+```text
+├── app.py                   # Flask app factory, SQLAlchemy models, routes, Excel/PDF exports
+├── calculations.py          # Validation helpers, totals, markups, GST, cost/m²
+├── quantity_engine.py       # IS 1200 13-activity quantity takeoff engine
+├── rate_engine.py           # Material/labour/equipment rate analysis & resource aggregation
+├── bbs_engine.py            # IS 2502 / SP 34 BBS calculator & Substructure/Superstructure BOQ abstract
+├── dxf_parser.py            # AutoCAD .dxf parser (ezdxf) & sample G+2 plan generator
+├── forecasting_engine.py    # Explainable scikit-learn regression suite & sensitivity analysis
+├── gemini_service.py        # Google Gen AI SDK (google-genai) assistant & structured extraction
+├── ai_tools.py              # Allowlisted deterministic tool functions for Gemini function calling
+├── demo_data.py             # 2-Storey Villa + Parking & Swimming Pool demonstration seeder
+├── data/                    # Normative residential cost benchmark CSV
+├── templates/               # Jinja2 HTML views
+├── static/                  # CSS, JS, and sample Excel import template
+├── tests/                   # Pytest verification suite (Stages 1–6 & G+2 benchmark checks)
+├── .env.example             # Environment variable template (copy to .env)
+├── .gitignore               # Excludes .env, .venv, construction.db, uploads/*
+└── requirements.txt
+```
+
+## Engineering limitations
+This is a software prototype, not a certified estimating package. Validate all measurement rules, drawings, specifications, rates, taxes and SOR entries with your department's prescribed standards and a qualified engineer. Structural design is outside this application's scope.

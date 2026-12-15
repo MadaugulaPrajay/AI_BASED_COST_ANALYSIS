@@ -1,0 +1,226 @@
+{% extends "base.html" %}
+{% block title %}Resources & Rate Analysis · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">STAGE 3 · MATERIAL, LABOUR &amp; SOR COST ANALYSIS</p>
+    <h1>{{ project.name }} — Resource Statement &amp; Rates</h1>
+    <p class="muted">Manage local market rates vs. SOR rates, and review aggregated cement, sand, aggregate, steel, brick and labour requirements across the full BOQ.</p>
+  </div>
+  <div class="actions">
+    <form class="inline-form" method="post">
+      <input type="hidden" name="action" value="switch_local">
+      <button class="button" type="submit">Use Local Rates for All Items</button>
+    </form>
+    <form class="inline-form" method="post">
+      <input type="hidden" name="action" value="switch_sor">
+      <button class="button" type="submit">Use SOR Rates for All Items</button>
+    </form>
+    <a class="button primary" href="{{ url_for('export_excel', project_id=project.id) }}">Export Excel (4 sheets)</a>
+  </div>
+</div>
+
+<div class="note">
+  <strong>Demonstration Rates Notice:</strong> Pre-loaded rates are sample demonstration defaults only, not official CPWD DSR or State SOR rates. Edit the table below to enter your applicable local market prices and verified SOR rates with source reference.
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Materials total (Local)</span>
+    <strong>₹{{ "{:,.2f}".format(aggregated.summary.local_material_cost) }}</strong>
+    <small>SOR: ₹{{ "{:,.2f}".format(aggregated.summary.sor_material_cost) }}</small>
+  </div>
+  <div class="metric">
+    <span>Labour total (Local)</span>
+    <strong>₹{{ "{:,.2f}".format(aggregated.summary.local_labour_cost) }}</strong>
+    <small>SOR: ₹{{ "{:,.2f}".format(aggregated.summary.sor_labour_cost) }}</small>
+  </div>
+  <div class="metric">
+    <span>Equipment total (Local)</span>
+    <strong>₹{{ "{:,.2f}".format(aggregated.summary.local_equipment_cost) }}</strong>
+    <small>SOR: ₹{{ "{:,.2f}".format(aggregated.summary.sor_equipment_cost) }}</small>
+  </div>
+  <div class="metric accent">
+    <span>BOQ analysed total (Local vs SOR)</span>
+    <strong>₹{{ "{:,.2f}".format(aggregated.summary.boq_local_total) }}</strong>
+    <small>SOR total: ₹{{ "{:,.2f}".format(aggregated.summary.boq_sor_total) }}</small>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <h2>1. Total material, labour &amp; equipment requirement statement</h2>
+    <span class="muted">{{ aggregated.resources|length }} resource(s) aggregated from {{ aggregated.item_comparisons|length }} BOQ item(s)</span>
+  </div>
+  {% if aggregated.resources %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Resource</th>
+          <th>Category</th>
+          <th>Unit</th>
+          <th class="num">Total Qty Required (incl. wastage)</th>
+          <th class="num">Local Rate (₹)</th>
+          <th class="num">Local Cost (₹)</th>
+          <th class="num">SOR Rate (₹)</th>
+          <th class="num">SOR Cost (₹)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in aggregated.resources %}
+        <tr>
+          <td><strong>{{ row.resource_name }}</strong></td>
+          <td><span class="badge">{{ row.resource_type }}</span></td>
+          <td>{{ row.unit }}</td>
+          <td class="num">
+            <strong>{{ "{:,.3f}".format(row.total_quantity) }} {{ row.unit }}</strong>
+            {% if row.tonnes is not none %}
+              <div class="small muted">({{ "%.4f"|format(row.tonnes) }} tonnes)</div>
+            {% endif %}
+          </td>
+          <td class="num">{{ "{:,.2f}".format(row.local_rate) }}</td>
+          <td class="num"><strong>₹{{ "{:,.2f}".format(row.local_cost) }}</strong></td>
+          <td class="num">{{ "{:,.2f}".format(row.sor_rate) }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(row.sor_cost) }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="summary-row">
+          <td colspan="5" class="num">Total direct resource cost across analysed BOQ items</td>
+          <td class="num">₹{{ "{:,.2f}".format(aggregated.summary.local_direct_total) }}</td>
+          <td></td>
+          <td class="num">₹{{ "{:,.2f}".format(aggregated.summary.sor_direct_total) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No BOQ items have a Rate Analysis attached yet. Open any BOQ item's <strong>Rate</strong> link below to apply a rate template.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <h2>2. BOQ item rate comparison (Local Market vs. SOR)</h2>
+    <span class="muted">{{ aggregated.item_comparisons|length }} linked · {{ aggregated.unlinked_items|length }} unlinked</span>
+  </div>
+  {% if aggregated.item_comparisons or aggregated.unlinked_items %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>BOQ Item</th>
+          <th class="num">BOQ Qty</th>
+          <th>Unit</th>
+          <th>Active Basis</th>
+          <th class="num">Local Unit Rate</th>
+          <th class="num">SOR Unit Rate</th>
+          <th class="num">Local Amount (₹)</th>
+          <th class="num">SOR Amount (₹)</th>
+          <th class="num">Variance (Local − SOR)</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in aggregated.item_comparisons %}
+        <tr>
+          <td>
+            <strong>{{ row.item.description }}</strong>
+            <div class="small muted">{{ row.rate_analysis.template_name }}</div>
+          </td>
+          <td class="num">{{ "%.3f"|format(row.item.quantity) }}</td>
+          <td>{{ row.item.unit }}</td>
+          <td><span class="badge">{{ row.rate_analysis.rate_source|upper }}</span></td>
+          <td class="num">₹{{ "{:,.2f}".format(row.local_unit_rate) }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(row.sor_unit_rate) }}</td>
+          <td class="num"><strong>₹{{ "{:,.2f}".format(row.local_amount) }}</strong></td>
+          <td class="num">₹{{ "{:,.2f}".format(row.sor_amount) }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(row.variance) }}</td>
+          <td><a class="link" href="{{ url_for('item_rate_analysis', item_id=row.item.id) }}">Edit Rate Analysis</a></td>
+        </tr>
+        {% endfor %}
+        {% for item in aggregated.unlinked_items %}
+        <tr>
+          <td>
+            {{ item.description }}
+            <div class="small muted">Direct/manual rate (no resource breakup yet)</div>
+          </td>
+          <td class="num">{{ "%.3f"|format(item.quantity) }}</td>
+          <td>{{ item.unit }}</td>
+          <td><span class="badge provisional">MANUAL</span></td>
+          <td class="num" colspan="2">₹{{ "{:,.2f}".format(item.rate) }}</td>
+          <td class="num" colspan="2">₹{{ "{:,.2f}".format(item.amount) }}</td>
+          <td class="num">—</td>
+          <td><a class="link" href="{{ url_for('item_rate_analysis', item_id=item.id) }}">Add Rate Analysis →</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <h2>3. Project material, labour &amp; equipment rate library</h2>
+    <span class="muted">Saving rates automatically recalculates all linked Rate Analyses and BOQ rates</span>
+  </div>
+  <form method="post" class="stack">
+    <input type="hidden" name="action" value="save_rates">
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Resource</th>
+            <th>Type</th>
+            <th>Unit</th>
+            <th>Status</th>
+            <th>Local Market Rate (₹)</th>
+            <th>SOR Rate (₹)</th>
+            <th>SOR Reference / Source</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for res in resource_rates %}
+          <tr>
+            <td><strong>{{ res.resource_name }}</strong></td>
+            <td><span class="badge">{{ res.resource_type }}</span></td>
+            <td>{{ res.unit }}</td>
+            <td>
+              <span class="badge {{ 'provisional' if res.is_demo_rate else 'add' }}">
+                {{ "Demo Rate" if res.is_demo_rate else "User Entered" }}
+              </span>
+            </td>
+            <td><input type="number" name="local_rate_{{ res.id }}" min="0" step="0.01" value="{{ res.local_rate }}" style="width:120px" required></td>
+            <td><input type="number" name="sor_rate_{{ res.id }}" min="0" step="0.01" value="{{ res.sor_rate }}" style="width:120px" required></td>
+            <td><input name="sor_ref_{{ res.id }}" maxlength="140" value="{{ res.sor_reference }}" style="min-width:230px"></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div><button class="button primary" type="submit">Save rates &amp; recalculate all linked BOQ items</button></div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>4. Add custom material, trade or equipment rate</h2>
+  <form method="post" class="mini-grid" style="align-items:end">
+    <input type="hidden" name="action" value="add_custom_resource">
+    <label>Resource name<input name="new_resource_name" maxlength="120" placeholder="e.g. Ready-Mix Concrete M25" required></label>
+    <label>Category
+      <select name="new_resource_type">
+        {% for rtype in resource_types %}
+        <option value="{{ rtype }}">{{ rtype }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Unit<input name="new_resource_unit" maxlength="20" placeholder="m3 / day / kg" required></label>
+    <label>Local rate (₹)<input type="number" name="new_local_rate" min="0" step="0.01" required></label>
+    <label>SOR rate (₹)<input type="number" name="new_sor_rate" min="0" step="0.01" value="0"></label>
+    <label style="grid-column:span 2">SOR source / reference<input name="new_sor_reference" maxlength="140" placeholder="e.g. State SSR 2024 Item 5.2"></label>
+    <div><button class="button" type="submit">+ Add resource</button></div>
+  </form>
+</section>
+{% endblock %}

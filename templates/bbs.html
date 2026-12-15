@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% block title %}Bar Bending Schedule · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">STEP 4 · BAR BENDING SCHEDULE (IS 2502 / SP 34)</p>
+    <h1>{{ project.name }} — BBS</h1>
+    <p class="muted">Unit weight w = d² / 162 (kg/m) · Bend deductions: 45° = 1d, 90° = 2d, 135° = 3d · Crank = 0.42 × crank depth</p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('export_bbs_excel', project_id=project.id) }}">Export BBS Excel</a>
+    <a class="button" href="{{ url_for('export_bbs_pdf', project_id=project.id) }}">Export BBS PDF</a>
+    <a class="button" href="{{ url_for('structured_boq', project_id=project.id) }}">Abstract &amp; BOQ →</a>
+  </div>
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Total bar entries</span>
+    <strong>{{ bbs_summary.row_count }}</strong>
+    <small>{{ bbs_summary.total_bars }} total bars</small>
+  </div>
+  <div class="metric">
+    <span>Total cutting length</span>
+    <strong>{{ "{:,.3f}".format(bbs_summary.total_length_m) }} m</strong>
+    <small>Across all members</small>
+  </div>
+  <div class="metric accent">
+    <span>Total reinforcement weight</span>
+    <strong>{{ "{:,.3f}".format(bbs_summary.total_weight_kg) }} kg</strong>
+    <small>{{ "%.4f"|format(bbs_summary.total_weight_tonnes) }} tonnes</small>
+  </div>
+  <div class="metric">
+    <span>Sync to BOQ &amp; MB</span>
+    <form method="post" action="{{ url_for('sync_bbs_to_boq', project_id=project.id) }}" class="stack" style="gap:6px">
+      <input type="number" name="steel_rate" min="0" step="0.01" placeholder="Rate ₹/kg (default 72)" style="padding:7px">
+      <button class="button primary" type="submit">Push BBS Steel to BOQ</button>
+    </form>
+  </div>
+</div>
+
+{% if bbs_summary.by_diameter %}
+<div class="two-col">
+  <section class="panel">
+    <h2>Diameter-wise steel summary</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Dia (mm)</th><th class="num">Total Bars</th><th class="num">Total Length (m)</th><th class="num">Weight (kg)</th></tr></thead>
+        <tbody>
+          {% for d in bbs_summary.by_diameter %}
+          <tr><td><strong>Ø{{ "%g"|format(d.diameter_mm) }} mm</strong></td><td class="num">{{ d.total_bars }}</td><td class="num">{{ "%.3f"|format(d.total_length_m) }}</td><td class="num"><strong>{{ "%.3f"|format(d.total_weight_kg) }}</strong></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>Member-wise steel summary</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Member Type</th><th class="num">Total Length (m)</th><th class="num">Weight (kg)</th></tr></thead>
+        <tbody>
+          {% for m in bbs_summary.by_member %}
+          <tr><td><strong>{{ m.member_type }}</strong></td><td class="num">{{ "%.3f"|format(m.total_length_m) }}</td><td class="num"><strong>{{ "%.3f"|format(m.total_weight_kg) }}</strong></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endif %}
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <h2>Bar Bending Schedule table</h2>
+    <span class="muted">{{ bbs_rows|length }} entry(ies)</span>
+  </div>
+  {% if bbs_rows %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Bar Mark</th>
+          <th>Member</th>
+          <th>Shape</th>
+          <th class="num">Dia (mm)</th>
+          <th class="num">Members</th>
+          <th class="num">Bars/Mem</th>
+          <th class="num">Total Bars</th>
+          <th class="num">Cut Len (m)</th>
+          <th class="num">Total Len (m)</th>
+          <th class="num">Unit Wt</th>
+          <th class="num">Weight (kg)</th>
+          <th>Formula &amp; Assumptions</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in bbs_rows %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td><strong>{{ row.bar_mark }}</strong></td>
+          <td><span class="badge">{{ row.member_type }}</span></td>
+          <td>{{ row.shape }}</td>
+          <td class="num">{{ "%g"|format(row.diameter_mm) }}</td>
+          <td class="num">{{ row.member_count }}</td>
+          <td class="num">{{ row.bars_per_member }}</td>
+          <td class="num">{{ row.total_bars }}</td>
+          <td class="num">{{ "%.3f"|format(row.cutting_length_m) }}</td>
+          <td class="num">{{ "%.3f"|format(row.total_length_m) }}</td>
+          <td class="num">{{ "%.4f"|format(row.unit_weight_kg_per_m) }}</td>
+          <td class="num"><strong>{{ "%.3f"|format(row.total_weight_kg) }}</strong></td>
+          <td>
+            <div><code>{{ row.formula_display }}</code></div>
+            <div class="small muted">{{ row.assumptions }}</div>
+          </td>
+          <td>
+            <form method="post" action="{{ url_for('delete_bbs_row', row_id=row.id) }}">
+              <button class="link danger" type="submit">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No BBS bars added yet. Use the calculator below to add footing, column, beam, or slab bars.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Add BBS bar entry</h2>
+  <p class="muted small">Enter explicit structural dimensions from reinforcement drawings. Specify either <strong>Bars per member</strong> OR <strong>Distribution span + Spacing (mm)</strong>.</p>
+  {% macro fv(k, d='') %}{{ form_data.get(k, d) if form_data is not none else d }}{% endmacro %}
+  <form method="post" class="stack">
+    <div class="mini-grid">
+      <label>Bar mark / label<input name="bar_mark" value="{{ fv('bar_mark') }}" placeholder="e.g. F1 Main X-bars" required></label>
+      <label>Member type
+        <select name="member_type">
+          {% for mt in member_types %}
+          <option value="{{ mt }}" {% if fv('member_type', 'Footing') == mt %}selected{% endif %}>{{ mt }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Bar shape
+        <select name="shape" data-method-toggle="bbs-shape">
+          <option value="straight_or_u_bar" {% if fv('shape', 'straight_or_u_bar') == 'straight_or_u_bar' %}selected{% endif %}>Straight / L / U-Bar (Footing, Column, Beam)</option>
+          <option value="cranked_slab_bar" {% if fv('shape') == 'cranked_slab_bar' %}selected{% endif %}>Cranked Slab Bar (45° bent-up)</option>
+          <option value="rectangular_stirrup" {% if fv('shape') == 'rectangular_stirrup' %}selected{% endif %}>Closed Stirrup / Column Tie</option>
+        </select>
+      </label>
+      <label>Bar diameter (mm)<input type="number" name="diameter_mm" min="4" max="64" step="1" value="{{ fv('diameter_mm', '12') }}" required></label>
+    </div>
+
+    <div class="mini-grid">
+      <label>No. of members<input type="number" name="member_count" min="1" step="1" value="{{ fv('member_count', '1') }}" required></label>
+      <label>Clear cover (mm)<input type="number" name="cover_mm" min="0" max="200" step="1" value="{{ fv('cover_mm', '40') }}" required></label>
+      <label>Bars per member (if direct)<input type="number" name="bars_per_member" min="1" step="1" value="{{ fv('bars_per_member') }}" placeholder="or use spacing"></label>
+      <label>Spacing (mm) (if distributed)<input type="number" name="spacing_mm" min="20" max="2000" step="5" value="{{ fv('spacing_mm') }}" placeholder="e.g. 150"></label>
+    </div>
+
+    <div class="form-grid">
+      <label>Distribution span (m) (if using spacing)<input type="number" name="dist_length_m" min="0.05" step="0.001" value="{{ fv('dist_length_m') }}" placeholder="e.g. 1.5"></label>
+      <label class="check-inline" style="align-self:end;padding-bottom:10px">
+        <input type="checkbox" name="deduct_cover_from_dist" value="1" checked>
+        Deduct 2 × cover from distribution span
+      </label>
+    </div>
+
+    <div class="mini-grid" data-pane-group="bbs-shape" data-pane-values="straight_or_u_bar,cranked_slab_bar">
+      <label>Member / bar run length (m)<input type="number" name="member_length" min="0.05" step="0.001" value="{{ fv('member_length') }}" placeholder="e.g. 1.5"></label>
+      <label>Cover ends deducted (0, 1, 2)<input type="number" name="cover_ends" min="0" max="2" step="1" value="{{ fv('cover_ends', '2') }}"></label>
+      <label>End leg / anchorage 1 (m)<input type="number" name="end_leg_1" min="0" step="0.001" value="{{ fv('end_leg_1', '0') }}"></label>
+      <label>End leg / anchorage 2 (m)<input type="number" name="end_leg_2" min="0" step="0.001" value="{{ fv('end_leg_2', '0') }}"></label>
+    </div>
+
+    <div class="form-grid" data-pane-group="bbs-shape" data-pane-values="cranked_slab_bar">
+      <label>Number of 45° cranks<input type="number" name="crank_count" min="0" step="1" value="{{ fv('crank_count', '1') }}"></label>
+      <label>Crank depth (mm)<input type="number" name="crank_depth_mm" min="0" step="1" value="{{ fv('crank_depth_mm', '75') }}"></label>
+    </div>
+
+    <div class="form-grid" data-pane-group="bbs-shape" data-pane-values="rectangular_stirrup">
+      <label>Member width b (m)<input type="number" name="member_width" min="0.05" step="0.001" value="{{ fv('member_width') }}" placeholder="e.g. 0.30"></label>
+      <label>Member depth D (m)<input type="number" name="member_depth" min="0.05" step="0.001" value="{{ fv('member_depth') }}" placeholder="e.g. 0.45"></label>
+    </div>
+
+    <div class="breakdown-box">
+      <span class="small muted"><strong>Bend deductions, hooks &amp; laps (IS 2502 / SP 34):</strong></span>
+      <div class="mini-grid" style="margin-top:8px">
+        <label>45° bends (1d)<input type="number" name="bends_45" min="0" step="1" value="{{ fv('bends_45', '0') }}"></label>
+        <label>90° bends (2d)<input type="number" name="bends_90" min="0" step="1" value="{{ fv('bends_90', '0') }}"></label>
+        <label>135° bends (3d)<input type="number" name="bends_135" min="0" step="1" value="{{ fv('bends_135', '0') }}"></label>
+        <label>Hooks count<input type="number" name="n_hooks" min="0" step="1" value="{{ fv('n_hooks', '0') }}"></label>
+        <label>Hook length (×d)<input type="number" name="hook_d_factor" min="0" step="0.5" value="{{ fv('hook_d_factor', '10') }}"></label>
+        <label>Laps count<input type="number" name="lap_count" min="0" step="1" value="{{ fv('lap_count', '0') }}"></label>
+        <label>Lap length (×d)<input type="number" name="lap_d_factor" min="0" step="1" value="{{ fv('lap_d_factor', '50') }}"></label>
+      </div>
+    </div>
+
+    <div><button class="button primary" type="submit">Calculate &amp; add BBS row</button></div>
+  </form>
+</section>
+
+<script src="{{ url_for('static', filename='js/estimator.js') }}"></script>
+{% endblock %}
