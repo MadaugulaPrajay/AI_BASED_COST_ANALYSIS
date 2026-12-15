@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Error {{ code }} · BuildCost{% endblock %}
+{% block content %}
+<section class="panel" style="max-width:560px;margin:36px auto;text-align:center;padding:34px">
+  <p class="eyebrow">HTTP {{ code }}</p>
+  <h1>{{ title }}</h1>
+  <p class="muted">{{ message }}</p>
+  <div class="actions" style="justify-content:center;margin-top:18px">
+    <a class="button primary" href="{{ url_for('index') }}">Return to Home</a>
+    {% if not current_user %}
+    <a class="button" href="{{ url_for('login') }}">Sign In</a>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

@@ -31,6 +31,7 @@
   <h2>1. Load standard civil engineering rate template</h2>
   <p class="muted small">Applies transparent resource coefficients using your project's Local Market &amp; SOR rates (editable below).</p>
   <form method="post" class="mini-grid" style="align-items:end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="apply_template">
     <label style="grid-column:span 2">Rate analysis template
       <select name="template_key" required>
@@ -79,6 +80,7 @@
     <span class="badge">{{ ra.rate_source|upper }} ACTIVE</span>
   </div>
   <form method="post" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="save_analysis">
     <div class="table-wrap">
       <table>
@@ -207,6 +209,7 @@
 <section class="panel">
   <h2>3. Add resource component (Material, Labour or Equipment)</h2>
   <form method="post" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="add_component">
     <div class="form-grid">
       <label>Select from project library (or Custom)
@@ -242,15 +245,4 @@
   </form>
 </section>
 
-<script>
-(function () {
-  const sel = document.getElementById("catalog-res-select");
-  const customBox = document.getElementById("custom-res-fields");
-  function toggleCustom() {
-    customBox.style.display = sel.value === "__custom__" ? "" : "none";
-  }
-  sel.addEventListener("change", toggleCustom);
-  toggleCustom();
-})();
-</script>
 {% endblock %}

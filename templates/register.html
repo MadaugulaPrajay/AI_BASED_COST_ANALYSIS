@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Register Account · BuildCost{% endblock %}
+{% block content %}
+<section class="panel" style="max-width:520px;margin:28px auto">
+  <p class="eyebrow">USER REGISTRATION · ROLE: ENGINEER / USER</p>
+  <h1>Create Account</h1>
+  <p class="muted small">Register to create and manage your own isolated estimation projects and use the Gemini AI Assistant.</p>
+
+  <form method="post" class="stack" style="margin-top:14px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Username (3–40 characters: letters, numbers, <code>. _ -</code>)
+      <input name="username" autocomplete="username" minlength="3" maxlength="40" value="{{ form_data.get('username', '') if form_data else '' }}" required>
+    </label>
+    <label>Email address
+      <input type="email" name="email" autocomplete="email" maxlength="160" value="{{ form_data.get('email', '') if form_data else '' }}" required>
+    </label>
+    <label>Password (min 8 chars, upper, lower, digit, special char)
+      <input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+    </label>
+    <label>Confirm password
+      <input type="password" name="confirm_password" autocomplete="new-password" minlength="8" maxlength="128" required>
+    </label>
+    <div class="actions">
+      <button class="button primary" type="submit">Create Account →</button>
+      <a class="button" href="{{ url_for('login') }}">Already have an account? Sign In</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

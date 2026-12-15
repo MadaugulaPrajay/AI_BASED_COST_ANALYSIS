@@ -1,0 +1,303 @@
+"""Application security utilities for BuildCost.
+
+Covers:
+- Runtime secret key resolution (never relies on a weak hardcoded production secret)
+- Password strength checks and Werkzeug password hashing
+- SQLite-backed login brute-force throttling + sliding-window endpoint rate limiting
+- Strict .xlsx / .dxf file upload header validation and Excel formula-injection sanitization
+- HTTP security headers and secret-redacting security logging
+"""
+
+from collections import deque
+from datetime import datetime, timedelta, timezone
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+from threading import Lock
+import time
+
+from flask import request
+from werkzeug.security import check_password_hash, generate_password_hash
+
+WEAK_SECRET_VALUES = {
+    "",
+    "change-this-development-key",
+    "dev",
+    "secret",
+    "changeme",
+    "test",
+}
+
+MAX_LOGIN_USER_FAILURES = 5
+MAX_LOGIN_IP_FAILURES = 15
+LOGIN_WINDOW_SECONDS = 900  # 15 minutes
+LOGIN_LOCKOUT_SECONDS = 900  # 15 minutes
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,40}$")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+EXCEL_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+_RATE_LOCK = Lock()
+_ENDPOINT_BUCKETS: dict[str, deque[float]] = {}
+
+
+def resolve_secret_key(data_dir: Path, testing: bool = False) -> str:
+    """Resolve Flask SECRET_KEY from environment or a persisted random instance key."""
+    env_key = (os.environ.get("SECRET_KEY") or "").strip()
+    if env_key and env_key.lower() not in WEAK_SECRET_VALUES and len(env_key) >= 16:
+        return env_key
+
+    if testing:
+        return secrets.token_hex(32)
+
+    secret_file = Path(data_dir) / ".flask_secret"
+    if secret_file.exists():
+        stored = secret_file.read_text(encoding="utf-8").strip()
+        if len(stored) >= 32 and stored.lower() not in WEAK_SECRET_VALUES:
+            return stored
+
+    generated = secrets.token_hex(32)
+    try:
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        secret_file.write_text(generated, encoding="utf-8")
+        try:
+            os.chmod(secret_file, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return generated
+
+
+class SecretRedactingFilter(logging.Filter):
+    """Mask API keys, secrets, and password fields before emitting security logs."""
+
+    _KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{15,}")
+    _PAIR_PATTERN = re.compile(r"(?i)(password|passwd|secret_key|api_key|token)\s*=\s*([^\s,;]+)")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+        if api_key and api_key in msg:
+            msg = msg.replace(api_key, "[REDACTED_API_KEY]")
+        secret_key = (os.environ.get("SECRET_KEY") or "").strip()
+        if secret_key and len(secret_key) >= 8 and secret_key in msg:
+            msg = msg.replace(secret_key, "[REDACTED_SECRET]")
+        msg = self._KEY_PATTERN.sub("[REDACTED_API_KEY]", msg)
+        msg = self._PAIR_PATTERN.sub(r"\1=[REDACTED]", msg)
+        record.msg = msg
+        record.args = ()
+        return True
+
+
+def configure_security_logging(application) -> logging.Logger:
+    """Attach a secret-redacting security logger without duplicating handlers."""
+    logger = logging.getLogger("buildcost.security")
+    logger.setLevel(logging.INFO)
+    if not any(isinstance(f, SecretRedactingFilter) for f in logger.filters):
+        logger.addFilter(SecretRedactingFilter())
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("[%(asctime)s] %(levelname)s %(name)s: %(message)s"))
+        handler.addFilter(SecretRedactingFilter())
+        logger.addHandler(handler)
+    logger.propagate = False
+    application.extensions["security_logger"] = logger
+    return logger
+
+
+def validate_username(raw: str) -> str:
+    username = (raw or "").strip()
+    if not USERNAME_RE.match(username):
+        raise ValueError(
+            "Username must be 3–40 characters and contain only letters, numbers, '.', '_' or '-'."
+        )
+    return username
+
+
+def validate_email(raw: str) -> str:
+    email = (raw or "").strip().lower()
+    if not email or len(email) > 160 or not EMAIL_RE.match(email):
+        raise ValueError("Enter a valid email address.")
+    return email
+
+
+def validate_password_strength(password: str, username: str = "") -> str:
+    pw = password or ""
+    if len(pw) < 8 or len(pw) > 128:
+        raise ValueError("Password must be between 8 and 128 characters long.")
+    if username and username.lower() in pw.lower():
+        raise ValueError("Password must not contain your username.")
+    has_upper = any(c.isupper() for c in pw)
+    has_lower = any(c.islower() for c in pw)
+    has_digit = any(c.isdigit() for c in pw)
+    has_special = any(not c.isalnum() for c in pw)
+    if not (has_upper and has_lower and has_digit and has_special):
+        raise ValueError(
+            "Password must include at least 1 uppercase letter, 1 lowercase letter, 1 digit, and 1 special character."
+        )
+    return pw
+
+
+def hash_password(password: str) -> str:
+    return generate_password_hash(password, method="pbkdf2:sha256", salt_length=16)
+
+
+def verify_password(password_hash: str, password: str) -> bool:
+    if not password_hash or not password:
+        return False
+    return check_password_hash(password_hash, password)
+
+
+def get_client_ip() -> str:
+    return (request.remote_addr or "unknown").strip()[:64]
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def check_login_rate_limit(db, LoginAttempt, username: str, ip_addr: str) -> tuple[bool, int]:
+    """Return (allowed, retry_after_seconds) for login attempts tracked in SQLite."""
+    now = _utc_now_naive()
+    keys = [f"ip:{ip_addr}"]
+    if username:
+        keys.append(f"user:{username.strip().lower()}:{ip_addr}")
+
+    max_wait = 0
+    for key in keys:
+        rec = LoginAttempt.query.filter_by(key=key).first()
+        if rec and rec.locked_until and rec.locked_until > now:
+            wait = int((rec.locked_until - now).total_seconds()) + 1
+            max_wait = max(max_wait, wait)
+    if max_wait > 0:
+        return False, max_wait
+    return True, 0
+
+
+def record_failed_login(db, LoginAttempt, username: str, ip_addr: str) -> None:
+    """Increment SQLite failure counters and lock key temporarily once threshold is exceeded."""
+    now = _utc_now_naive()
+    targets = [(f"ip:{ip_addr}", MAX_LOGIN_IP_FAILURES)]
+    if username:
+        targets.append((f"user:{username.strip().lower()}:{ip_addr}", MAX_LOGIN_USER_FAILURES))
+
+    for key, threshold in targets:
+        rec = LoginAttempt.query.filter_by(key=key).first()
+        if rec is None:
+            rec = LoginAttempt(key=key, failed_count=1, window_start=now, locked_until=None)
+            db.session.add(rec)
+        else:
+            if rec.window_start is None or (now - rec.window_start).total_seconds() > LOGIN_WINDOW_SECONDS:
+                rec.failed_count = 1
+                rec.window_start = now
+                rec.locked_until = None
+            else:
+                rec.failed_count += 1
+            if rec.failed_count >= threshold:
+                rec.locked_until = now + timedelta(seconds=LOGIN_LOCKOUT_SECONDS)
+    db.session.commit()
+
+
+def clear_login_failures(db, LoginAttempt, username: str, ip_addr: str) -> None:
+    if username:
+        rec = LoginAttempt.query.filter_by(key=f"user:{username.strip().lower()}:{ip_addr}").first()
+        if rec is not None:
+            db.session.delete(rec)
+            db.session.commit()
+
+
+def check_endpoint_rate_limit(bucket_key: str, max_calls: int, window_seconds: int) -> tuple[bool, int]:
+    """Sliding-window in-process rate limiter for abuse-sensitive endpoints."""
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    with _RATE_LOCK:
+        q = _ENDPOINT_BUCKETS.setdefault(bucket_key, deque())
+        while q and q[0] < cutoff:
+            q.popleft()
+        if len(q) >= max_calls:
+            retry_after = max(1, int(window_seconds - (now - q[0])))
+            return False, retry_after
+        q.append(now)
+    return True, 0
+
+
+def reset_endpoint_rate_limits() -> None:
+    """Clear in-memory endpoint rate-limit state (useful in isolated tests)."""
+    with _RATE_LOCK:
+        _ENDPOINT_BUCKETS.clear()
+
+
+def validate_xlsx_upload(file_storage) -> None:
+    """Validate extension, non-empty size, and ZIP container magic bytes for .xlsx uploads."""
+    if not file_storage or not file_storage.filename:
+        raise ValueError("Select an .xlsx Excel file to upload.")
+    if not file_storage.filename.lower().endswith(".xlsx"):
+        raise ValueError("Only .xlsx Excel workbooks are permitted.")
+
+    stream = file_storage.stream
+    pos = stream.tell()
+    header = stream.read(8)
+    stream.seek(pos)
+    if not header:
+        raise ValueError("The uploaded Excel file is empty.")
+    if not header.startswith(b"PK\x03\x04"):
+        raise ValueError("Invalid Excel workbook signature. Upload a genuine .xlsx file.")
+
+
+def validate_dxf_upload(file_storage) -> None:
+    """Validate .dxf extension and reject disguised binaries/HTML/archives/scripts."""
+    if not file_storage or not file_storage.filename:
+        raise ValueError("Select an AutoCAD .dxf drawing file to upload.")
+    if not file_storage.filename.lower().endswith(".dxf"):
+        raise ValueError("Only AutoCAD .dxf files are permitted.")
+
+    stream = file_storage.stream
+    pos = stream.tell()
+    head = stream.read(256)
+    stream.seek(pos)
+    if not head or not head.strip():
+        raise ValueError("The uploaded DXF file is empty.")
+
+    bad_prefixes = (b"MZ", b"\x7fELF", b"PK\x03\x04", b"%PDF-", b"<!DOCTYPE", b"<html", b"<script", b"<?php")
+    head_stripped = head.lstrip()
+    lowered = head_stripped[:32].lower()
+    for sig in bad_prefixes:
+        if head_stripped.startswith(sig) or lowered.startswith(sig.lower()):
+            raise ValueError("Invalid DXF content signature.")
+
+
+def sanitize_excel_cell(value):
+    """Neutralize spreadsheet formula injection when exporting user-supplied text."""
+    if not isinstance(value, str):
+        return value
+    if value and value[0] in EXCEL_FORMULA_PREFIXES:
+        return "'" + value
+    return value
+
+
+def apply_security_headers(response, cache_no_store: bool = True):
+    """Attach standard HTTP security headers and strict CSP."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "font-src 'self'; "
+        "connect-src 'self'; "
+        "form-action 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'",
+    )
+    if cache_no_store:
+        response.headers.setdefault("Cache-Control", "no-store, max-age=0")
+        response.headers.setdefault("Pragma", "no-cache")
+    return response

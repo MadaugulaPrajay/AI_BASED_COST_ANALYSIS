@@ -17,7 +17,7 @@
       <label>Nos<input type="number" name="opening_nos[]" min="0" step="0.01" value="{{ op.nos }}"></label>
       <label>{{ w_label }}<input type="number" name="opening_width[]" min="0" step="0.001" value="{{ op.width }}" placeholder="m"></label>
       <label>{{ h_label }}<input type="number" name="opening_height[]" min="0" step="0.001" value="{{ op.height }}" placeholder="m"></label>
-      <button type="button" class="button danger-outline" onclick="this.parentElement.remove()">Remove</button>
+      <button type="button" class="button danger-outline" data-remove-row>Remove</button>
     </div>
     {% endfor %}
   {% else %}
@@ -26,7 +26,7 @@
       <label>Nos<input type="number" name="opening_nos[]" min="0" step="0.01" value="1"></label>
       <label>{{ w_label }}<input type="number" name="opening_width[]" min="0" step="0.001" placeholder="m"></label>
       <label>{{ h_label }}<input type="number" name="opening_height[]" min="0" step="0.001" placeholder="m"></label>
-      <button type="button" class="button danger-outline" onclick="this.parentElement.remove()">Remove</button>
+      <button type="button" class="button danger-outline" data-remove-row>Remove</button>
     </div>
   {% endif %}
 </div>
@@ -58,6 +58,7 @@
       <div class="note" style="margin-top:8px"><strong>Measurement Rule:</strong> {{ meta.rule }}</div>
 
       <form method="post" action="{{ url_for('quantity_estimator', project_id=project.id, activity=active_activity) }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="activity" value="{{ active_activity }}">
 
         {% if active_activity == 'site_clearance' %}
@@ -165,7 +166,7 @@
         <div class="breakdown-box">
           <div class="section-head" style="margin:0 0 8px">
             <strong class="small">Slab cutouts / staircase openings (optional; ≤ 0.10 m² not deducted)</strong>
-            <button type="button" class="button" onclick="addOpeningRow('slab-openings')">+ Add cutout</button>
+            <button type="button" class="button" data-add-opening="slab-openings">+ Add cutout</button>
           </div>
           {{ render_openings('slab-openings', 'e.g. Staircase cutout', 'Length (m)', 'Breadth (m)') }}
         </div>
@@ -222,7 +223,7 @@
         <div class="breakdown-box">
           <div class="section-head" style="margin:0 0 8px">
             <strong class="small">Door / window / lintel deductions (IS 1200 Part 3: ≤ 0.10 m² not deducted)</strong>
-            <button type="button" class="button" onclick="addOpeningRow('masonry-openings')">+ Add opening</button>
+            <button type="button" class="button" data-add-opening="masonry-openings">+ Add opening</button>
           </div>
           {{ render_openings('masonry-openings', 'e.g. Door D1') }}
         </div>
@@ -260,7 +261,7 @@
         <div class="breakdown-box">
           <div class="section-head" style="margin:0 0 8px">
             <strong class="small">Openings in plastered walls</strong>
-            <button type="button" class="button" onclick="addOpeningRow('plaster-openings')">+ Add opening</button>
+            <button type="button" class="button" data-add-opening="plaster-openings">+ Add opening</button>
           </div>
           {{ render_openings('plaster-openings', 'e.g. Window W1') }}
         </div>
@@ -323,7 +324,7 @@
         <div class="breakdown-box" data-pane-group="paint-mode" data-pane-values="wall_ceiling">
           <div class="section-head" style="margin:0 0 8px">
             <strong class="small">Openings on painted wall (IS 1200 Part 12 / 15)</strong>
-            <button type="button" class="button" onclick="addOpeningRow('paint-openings')">+ Add opening</button>
+            <button type="button" class="button" data-add-opening="paint-openings">+ Add opening</button>
           </div>
           <label style="margin-bottom:8px">Deduction rule
             <select name="deduction_mode">

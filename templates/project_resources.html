@@ -10,10 +10,12 @@
   </div>
   <div class="actions">
     <form class="inline-form" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="action" value="switch_local">
       <button class="button" type="submit">Use Local Rates for All Items</button>
     </form>
     <form class="inline-form" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="action" value="switch_sor">
       <button class="button" type="submit">Use SOR Rates for All Items</button>
     </form>
@@ -167,6 +169,7 @@
     <span class="muted">Saving rates automatically recalculates all linked Rate Analyses and BOQ rates</span>
   </div>
   <form method="post" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="save_rates">
     <div class="table-wrap">
       <table>
@@ -207,6 +210,7 @@
 <section class="panel">
   <h2>4. Add custom material, trade or equipment rate</h2>
   <form method="post" class="mini-grid" style="align-items:end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="add_custom_resource">
     <label>Resource name<input name="new_resource_name" maxlength="120" placeholder="e.g. Ready-Mix Concrete M25" required></label>
     <label>Category

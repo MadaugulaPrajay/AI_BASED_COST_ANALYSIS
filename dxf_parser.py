@@ -128,7 +128,10 @@ def parse_dxf_file(
     all_layers_seen: set[str] = set()
     supported_types = {"LINE", "LWPOLYLINE", "POLYLINE", "CIRCLE", "ARC", "INSERT", "POINT"}
 
-    for entity in msp:
+    max_entities = 25000
+    for idx, entity in enumerate(msp, start=1):
+        if idx > max_entities:
+            raise ValueError(f"DXF modelspace exceeds the {max_entities:,}-entity safety limit.")
         etype = entity.dxftype()
         layer_raw = str(getattr(entity.dxf, "layer", "0") or "0")
         all_layers_seen.add(layer_raw)

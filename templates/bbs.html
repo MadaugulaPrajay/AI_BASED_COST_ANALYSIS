@@ -34,6 +34,7 @@
   <div class="metric">
     <span>Sync to BOQ &amp; MB</span>
     <form method="post" action="{{ url_for('sync_bbs_to_boq', project_id=project.id) }}" class="stack" style="gap:6px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="number" name="steel_rate" min="0" step="0.01" placeholder="Rate ₹/kg (default 72)" style="padding:7px">
       <button class="button primary" type="submit">Push BBS Steel to BOQ</button>
     </form>
@@ -118,6 +119,7 @@
           </td>
           <td>
             <form method="post" action="{{ url_for('delete_bbs_row', row_id=row.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button class="link danger" type="submit">Delete</button>
             </form>
           </td>
@@ -136,6 +138,7 @@
   <p class="muted small">Enter explicit structural dimensions from reinforcement drawings. Specify either <strong>Bars per member</strong> OR <strong>Distribution span + Spacing (mm)</strong>.</p>
   {% macro fv(k, d='') %}{{ form_data.get(k, d) if form_data is not none else d }}{% endmacro %}
   <form method="post" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="mini-grid">
       <label>Bar mark / label<input name="bar_mark" value="{{ fv('bar_mark') }}" placeholder="e.g. F1 Main X-bars" required></label>
       <label>Member type

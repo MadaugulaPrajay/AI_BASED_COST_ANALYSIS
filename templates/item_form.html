@@ -26,6 +26,7 @@
 {% set notes_val = form_data.get('measurement_notes') if form_data is not none else (item.measurement_notes or '') %}
 
 <form method="post" class="panel stack" id="edit-item-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <label>Description
     <input name="description" maxlength="200" value="{{ desc_val }}" required>
   </label>
@@ -103,8 +104,5 @@
 
 {% if not has_mb %}
 <script src="{{ url_for('static', filename='js/item_form.js') }}"></script>
-<script>
-  initItemForm("edit-item-form", "edit-item-type", "edit-quantity", "edit-breakdown-box", null);
-</script>
 {% endif %}
 {% endblock %}

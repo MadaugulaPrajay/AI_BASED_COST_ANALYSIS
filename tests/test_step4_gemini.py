@@ -26,6 +26,7 @@ def app_factory(tmp_path):
         return create_app(
             {
                 "TESTING": True,
+                "WTF_CSRF_ENABLED": False,
                 "SQLALCHEMY_DATABASE_URI": f"sqlite:///{db_path}",
                 "UPLOAD_DIR": tmp_path / "uploads",
                 "SECRET_KEY": "test-secret",
@@ -37,8 +38,28 @@ def app_factory(tmp_path):
     return _make
 
 
+def _authed_client(application):
+    c = application.test_client()
+    with application.app_context():
+        from app import User
+        has_admin = User.query.filter_by(role="admin").count() > 0
+    if not has_admin:
+        c.post(
+            "/setup-admin",
+            data={
+                "username": "testadmin",
+                "email": "admin@test.local",
+                "password": "Test@Password1!",
+                "confirm_password": "Test@Password1!",
+            },
+        )
+    else:
+        c.post("/login", data={"username": "testadmin", "password": "Test@Password1!"})
+    return c
+
+
 def _seed_g2_project(application) -> tuple[int, int]:
-    client = application.test_client()
+    client = _authed_client(application)
     client.post(
         "/projects/new",
         data={
@@ -165,7 +186,7 @@ def test_function_calling_loop_explainability_and_no_secret_in_html(app_factory)
     app_inst = app_factory(cfg, client_factory=lambda _k: _FakeClient())
     try:
         pid, _ = _seed_g2_project(app_inst)
-        client = app_inst.test_client()
+        client = _authed_client(app_inst)
 
         # Verify page renders without exposing the API key
         page = client.get(f"/projects/{pid}/assistant")
@@ -219,7 +240,7 @@ def test_missing_invalid_key_api_errors_and_malformed_ai_responses(app_factory):
     app_missing = app_factory(missing_cfg, db_name="missing.db")
     try:
         pid, _ = _seed_g2_project(app_missing)
-        resp = app_missing.test_client().post(f"/projects/{pid}/assistant/ask", json={"prompt": "Hi"})
+        resp = _authed_client(app_missing).post(f"/projects/{pid}/assistant/ask", json={"prompt": "Hi"})
         assert resp.status_code == 503
         assert resp.get_json()["error_code"] == "MISSING_API_KEY"
     finally:
@@ -237,7 +258,7 @@ def test_missing_invalid_key_api_errors_and_malformed_ai_responses(app_factory):
     app_auth = app_factory(valid_cfg, client_factory=auth_err_factory, db_name="auth.db")
     try:
         pid, _ = _seed_g2_project(app_auth)
-        r = app_auth.test_client().post(f"/projects/{pid}/assistant/ask", json={"prompt": "Explain BOQ"})
+        r = _authed_client(app_auth).post(f"/projects/{pid}/assistant/ask", json={"prompt": "Explain BOQ"})
         assert r.status_code == 503
         body = r.get_json()
         assert body["error_code"] == "INVALID_API_KEY_OR_AUTH"
@@ -387,7 +408,7 @@ def test_nl_extraction_missing_dimension_detection_and_approval_flow(app_factory
     app_inst = app_factory(cfg, client_factory=lambda _k: _ExtractClient())
     try:
         pid, _ = _seed_g2_project(app_inst)
-        client = app_inst.test_client()
+        client = _authed_client(app_inst)
 
         # 1. Extract returns preview with missing_inputs and does NOT touch BOQ
         ext_resp = client.post(
@@ -458,7 +479,7 @@ def test_demo_project_with_parking_pool_and_chat_with_ai_navigation(app_factory)
     cfg = GeminiConfig(api_key="test-key-123456", model="gemini-4-hydrogen", daily_limit=50, max_output_tokens=4096)
     app_inst = app_factory(cfg, db_name="demo_nav.db")
     try:
-        client = app_inst.test_client()
+        client = _authed_client(app_inst)
 
         # Before projects exist, /assistant redirects cleanly to dashboard with helpful flash
         no_proj = client.get("/assistant", follow_redirects=True)

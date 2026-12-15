@@ -18,6 +18,7 @@
     </span>
     <span class="badge" id="usage-badge">Daily requests: {{ usage_today }} / {{ daily_limit }}</span>
     <form class="inline-form" method="post" action="{{ url_for('ai_assistant_clear', project_id=project.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button class="button" type="submit">Clear chat view</button>
     </form>
   </div>

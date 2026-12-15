@@ -22,7 +22,8 @@
     <a class="button" href="{{ url_for('edit_project', project_id=project.id) }}">Edit project</a>
     <a class="button" href="{{ url_for('export_excel', project_id=project.id) }}">Excel report</a>
     <a class="button" href="{{ url_for('export_pdf', project_id=project.id) }}">PDF report</a>
-    <form class="inline-form" method="post" action="{{ url_for('delete_project', project_id=project.id) }}" onsubmit="return confirm('Delete this project and all its estimate items?');">
+    <form class="inline-form" method="post" action="{{ url_for('delete_project', project_id=project.id) }}" data-confirm="Delete this project and all its estimate items?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button class="button danger-outline" type="submit">Delete project</button>
     </form>
   </div>
@@ -86,6 +87,7 @@
     <span class="muted small">Configurable percentages stored per project</span>
   </div>
   <form method="post" action="{{ url_for('update_project_settings', project_id=project.id) }}" class="mini-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label>Contingency (%)
       <input type="number" name="contingency_pct" min="0" max="100" step="0.01" value="{{ totals.contingency_pct }}" required>
     </label>
@@ -109,6 +111,7 @@
     <h2>Add estimate item</h2>
     <p class="muted small">Classify items as Measured, Provisional, or Lump-Sum. Measured items can use No. × L × B × D or direct quantity.</p>
     <form method="post" action="{{ url_for('add_item', project_id=project.id) }}" class="stack" id="add-item-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label>Description
         <input name="description" maxlength="200" placeholder="e.g. Brick masonry in superstructure" required>
       </label>
@@ -171,6 +174,7 @@
     <h2>Import measurements from Excel</h2>
     <p class="muted small">Upload an <code>.xlsx</code> file. Required headings: <strong>Description, Category, Unit, Quantity, Rate</strong>. Optional headings: <strong>Item Type, Nos, Length, Breadth, Depth, Notes</strong>.</p>
     <form method="post" enctype="multipart/form-data" action="{{ url_for('import_excel', project_id=project.id) }}" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="file" name="measurement_file" accept=".xlsx" required>
       <button class="button" type="submit">Import Excel sheet</button>
     </form>
@@ -226,6 +230,7 @@
               <a class="link" href="{{ url_for('item_rate_analysis', item_id=item.id) }}">{{ "Rate (" + item.rate_analysis.rate_source|upper + ")" if item.rate_analysis else "Rate" }}</a>
               <a class="link" href="{{ url_for('edit_item', item_id=item.id) }}">Edit</a>
               <form class="inline-form" method="post" action="{{ url_for('delete_item', item_id=item.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button class="link danger" type="submit">Delete</button>
               </form>
             </div>
@@ -261,7 +266,4 @@
 </section>
 
 <script src="{{ url_for('static', filename='js/item_form.js') }}"></script>
-<script>
-  initItemForm("add-item-form", "add-item-type", "add-quantity", "add-breakdown-box", "add-unit");
-</script>
 {% endblock %}

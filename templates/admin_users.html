@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Admin Console · BuildCost{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('index') }}">← Back to projects</a>
+<p class="eyebrow">ROLE-BASED ACCESS CONTROL · SINGLE ADMINISTRATOR</p>
+<h1>Users &amp; Project Governance</h1>
+<p class="muted">Manage registered user accounts and review projects across all engineers. Strictly one Administrator account is permitted.</p>
+
+<section class="panel">
+  <h2>Registered Accounts ({{ users|length }})</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Username</th><th>Email</th><th>Role</th><th>Status</th><th class="num">Projects</th><th>Action</th></tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td>#{{ u.id }}</td>
+          <td><strong>{{ u.username }}</strong></td>
+          <td>{{ u.email }}</td>
+          <td><span class="badge {{ 'add' if u.role == 'admin' else '' }}">{{ u.role|upper }}</span></td>
+          <td><span class="badge {{ 'add' if u.is_active else 'deduct' }}">{{ 'Active' if u.is_active else 'Disabled' }}</span></td>
+          <td class="num">{{ u.projects|length }}</td>
+          <td>
+            {% if u.role == 'admin' %}
+              <span class="small muted">Primary Admin (locked)</span>
+            {% else %}
+              <form method="post" action="{{ url_for('admin_toggle_user', user_id=u.id) }}" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="button" type="submit">{{ 'Disable' if u.is_active else 'Enable' }}</button>
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>All Projects ({{ projects|length }})</h2>
+  {% if projects %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>ID</th><th>Project</th><th>Owner</th><th>Type</th><th class="num">Floors</th><th class="num">Built-Up (m²)</th><th>Demo Showcase</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for p in projects %}
+        <tr>
+          <td>#{{ p.id }}</td>
+          <td><strong>{{ p.name }}</strong></td>
+          <td>{{ p.owner.username if p.owner else 'Unassigned' }}</td>
+          <td>{{ p.building_type }}</td>
+          <td class="num">{{ p.floors }}</td>
+          <td class="num">{{ "%.2f"|format(p.total_built_up_area) }}</td>
+          <td>{{ 'Public Demo' if p.is_demo else 'Private' }}</td>
+          <td><a class="link" href="{{ url_for('project_detail', project_id=p.id) }}">Open →</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No projects exist yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

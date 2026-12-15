@@ -35,6 +35,7 @@ def app_instance(tmp_path):
     application = create_app(
         {
             "TESTING": True,
+            "WTF_CSRF_ENABLED": False,
             "SQLALCHEMY_DATABASE_URI": f"sqlite:///{db_path}",
             "UPLOAD_DIR": tmp_path / "uploads",
             "SECRET_KEY": "test-secret",
@@ -48,7 +49,17 @@ def app_instance(tmp_path):
 
 @pytest.fixture()
 def client(app_instance):
-    return app_instance.test_client()
+    c = app_instance.test_client()
+    c.post(
+        "/setup-admin",
+        data={
+            "username": "testadmin",
+            "email": "admin@test.local",
+            "password": "Test@Password1!",
+            "confirm_password": "Test@Password1!",
+        },
+    )
+    return c
 
 
 def test_all_13_activities_registered():

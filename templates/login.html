@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Sign In · BuildCost{% endblock %}
+{% block content %}
+<section class="panel" style="max-width:480px;margin:28px auto">
+  <p class="eyebrow">AUTHENTICATION · PROTECTED WORKSPACE</p>
+  <h1>Sign In to BuildCost</h1>
+  <p class="muted small">Access your construction estimation projects, Measurement Book, Rate Analysis, BBS, DXF imports, and Gemini AI Assistant.</p>
+
+  {% if not admin_exists %}
+  <div class="missing-alert" style="margin:12px 0">
+    <strong>First-Time Setup Required:</strong> No administrator account has been configured yet.
+    <a class="link" href="{{ url_for('setup_admin') }}">Set up the single Admin account now →</a>
+  </div>
+  {% endif %}
+
+  <form method="post" class="stack" style="margin-top:14px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Username
+      <input name="username" autocomplete="username" value="{{ form_data.get('username', '') if form_data else '' }}" required>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <div class="actions">
+      <button class="button primary" type="submit">Sign In →</button>
+      <a class="button" href="{{ url_for('register') }}">Create User Account</a>
+    </div>
+  </form>
+
+  <hr style="border:none;border-top:1px solid var(--line);margin:18px 0">
+  <p class="small muted">
+    Want to explore first? <a class="link" href="{{ url_for('public_demo') }}">View Read-Only Construction Demo (No AI) →</a>
+  </p>
+</section>
+{% endblock %}

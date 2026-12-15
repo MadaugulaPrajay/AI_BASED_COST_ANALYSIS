@@ -78,10 +78,16 @@ The application currently accepts `.xlsx` files only.
   - Trains and compares 3 `scikit-learn` regression models (`Ridge Regression`, `Random Forest`, `Gradient Boosting`) on a documented normative Indian residential benchmark dataset (`data/residential_benchmark_cost_data.csv`, 80/20 hold-out test split reporting `MAE`, `RMSE`, and `R²`).
   - **Honest Dataset Disclosure:** The bundled CSV is an engineered synthetic normative benchmark dataset for demonstration and early-stage budgeting — it is *not* private historical contractor tender data.
   - Displays ±1.96×RMSE uncertainty bounds, feature factor impacts, cement/steel price what-if sensitivity, and side-by-side comparison against the project's verified Python BOQ grand total.
+- **Security Layer (`security.py`, `/setup-admin`, `/login`, `/register`, `/admin/users`, `/demo`):**
+  - **Single-Admin One-Time Setup (`/setup-admin`):** Zero hardcoded admin passwords. Visit `/setup-admin` once on first deployment to create the single Administrator account (`role='admin'`); setup permanently locks (`403`) once configured and assigns orphaned legacy projects to the Admin.
+  - **Authentication & RBAC:** Werkzeug PBKDF2-SHA256 password hashing, login/registration/logout, project ownership enforcement across every BOQ, MB, Rate Analysis, BBS, DXF, Forecast, Export, and Gemini AI endpoint (`403` against cross-user IDOR), plus Admin user governance (`/admin/users`).
+  - **Public Read-Only Demo (`/demo`):** Allows unauthenticated visitors to view the demo estimate without exposing live Gemini AI execution, while clearly indicating that AI features unlock after signing in.
+  - **Session, CSRF, Brute-Force & Upload Defense:** Global `Flask-WTF` CSRF tokens on all POST forms and AJAX JSON calls, `HttpOnly`/`SameSite=Lax`/`Secure` (HTTPS) session cookies with 60-min expiration and `session.clear()` fixation defense, SQLite-backed 15-min login lockout after 5 failures, strict `script-src 'self'` CSP + HTTP security headers, `.xlsx` ZIP magic-byte + row-cap validation, `.dxf` content/entity limits, Excel formula-injection neutralization, and secret-redacting logs.
 
 ## Project structure
 ```text
 ├── app.py                   # Flask app factory, SQLAlchemy models, routes, Excel/PDF exports
+├── security.py              # Auth validation, brute-force limiter, upload checks, CSP & logging
 ├── calculations.py          # Validation helpers, totals, markups, GST, cost/m²
 ├── quantity_engine.py       # IS 1200 13-activity quantity takeoff engine
 ├── rate_engine.py           # Material/labour/equipment rate analysis & resource aggregation

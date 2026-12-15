@@ -1,12 +1,27 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import wraps
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import uuid
 from zipfile import BadZipFile
 
-from flask import Flask, flash, jsonify, redirect, render_template, request, send_file, url_for
+from flask import (
+    Flask,
+    abort,
+    flash,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
 from flask_sqlalchemy import SQLAlchemy
+from flask_wtf.csrf import CSRFError, CSRFProtect
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
@@ -17,6 +32,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
 
 from calculations import (
@@ -86,6 +102,25 @@ from forecasting_engine import (
     FOUNDATION_TYPES,
     predict_project_cost,
 )
+from security import (
+    apply_security_headers,
+    check_endpoint_rate_limit,
+    check_login_rate_limit,
+    clear_login_failures,
+    configure_security_logging,
+    get_client_ip,
+    hash_password,
+    record_failed_login,
+    reset_endpoint_rate_limits,
+    resolve_secret_key,
+    sanitize_excel_cell,
+    validate_dxf_upload,
+    validate_email,
+    validate_password_strength,
+    validate_username,
+    validate_xlsx_upload,
+    verify_password,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 ALLOWED_EXTENSIONS = {"xlsx"}
@@ -104,8 +139,28 @@ def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
         cursor.close()
 
 
+class User(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(40), unique=True, nullable=False, index=True)
+    email = db.Column(db.String(160), unique=True, nullable=False, index=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    role = db.Column(db.String(20), default="user", nullable=False)
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class LoginAttempt(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    key = db.Column(db.String(120), unique=True, nullable=False, index=True)
+    failed_count = db.Column(db.Integer, default=0, nullable=False)
+    window_start = db.Column(db.DateTime, nullable=False)
+    locked_until = db.Column(db.DateTime, nullable=True)
+
+
 class Project(db.Model):
     id = db.Column(db.Integer, primary_key=True)
+    owner_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    is_demo = db.Column(db.Boolean, default=False, nullable=False)
     name = db.Column(db.String(160), nullable=False)
     building_type = db.Column(db.String(80), default="Residential", nullable=False)
     floors = db.Column(db.Integer, default=3, nullable=False)
@@ -123,6 +178,8 @@ class Project(db.Model):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+
+    owner = db.relationship("User", backref=db.backref("projects", lazy=True))
 
     @property
     def area_per_floor(self) -> float:
@@ -282,6 +339,7 @@ class AIInteractionLog(db.Model):
     tools_used = db.Column(db.Text, default="[]", nullable=False)
     date_key = db.Column(db.String(10), nullable=False, index=True)
     visible_in_chat = db.Column(db.Boolean, default=True, nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     project = db.relationship(
@@ -584,7 +642,16 @@ def apply_rate_template_to_item(
     return ra
 
 
+ALLOWED_MIGRATION_TABLES = {"project", "estimate_item", "measurement_row", "ai_interaction_log"}
+
+
+def _safe_excel_row(row_values) -> list:
+    return [sanitize_excel_cell(val) for val in row_values]
+
+
 def _migrate_table_columns(conn, table_name: str, migrations: dict[str, str]) -> None:
+    if table_name not in ALLOWED_MIGRATION_TABLES:
+        raise ValueError(f"Unsupported migration table: {table_name}")
     existing_cols = {
         row[1] for row in conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
     }
@@ -602,6 +669,8 @@ def ensure_schema() -> None:
             conn,
             "project",
             {
+                "owner_id": "ALTER TABLE project ADD COLUMN owner_id INTEGER",
+                "is_demo": "ALTER TABLE project ADD COLUMN is_demo BOOLEAN NOT NULL DEFAULT 0",
                 "total_built_up_area": "ALTER TABLE project ADD COLUMN total_built_up_area FLOAT",
                 "contingency_pct": "ALTER TABLE project ADD COLUMN contingency_pct FLOAT NOT NULL DEFAULT 3.0",
                 "overhead_pct": "ALTER TABLE project ADD COLUMN overhead_pct FLOAT NOT NULL DEFAULT 5.0",
@@ -609,6 +678,19 @@ def ensure_schema() -> None:
                 "gst_pct": "ALTER TABLE project ADD COLUMN gst_pct FLOAT NOT NULL DEFAULT 0.0",
                 "created_at": "ALTER TABLE project ADD COLUMN created_at DATETIME",
                 "updated_at": "ALTER TABLE project ADD COLUMN updated_at DATETIME",
+            },
+        )
+        conn.execute(
+            text(
+                "UPDATE project SET is_demo = 1 "
+                "WHERE owner_id IS NULL AND is_demo = 0 AND name LIKE '%Demo%'"
+            )
+        )
+        _migrate_table_columns(
+            conn,
+            "ai_interaction_log",
+            {
+                "user_id": "ALTER TABLE ai_interaction_log ADD COLUMN user_id INTEGER",
             },
         )
         conn.execute(
@@ -990,22 +1072,43 @@ def create_app(test_config: dict | None = None) -> Flask:
         if os.environ.get("UPLOAD_DIR")
         else ((data_dir / "uploads") if os.environ.get("DATA_DIR") else (BASE_DIR / "uploads"))
     )
-    application.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-development-key")
+    is_testing = bool(test_config and test_config.get("TESTING"))
+    is_https_prod = (
+        os.environ.get("SESSION_COOKIE_SECURE", "").lower() in ("1", "true")
+        or bool(os.environ.get("RAILWAY_ENVIRONMENT"))
+    )
+
+    application.config["SECRET_KEY"] = resolve_secret_key(data_dir, testing=is_testing)
     application.config["SQLALCHEMY_DATABASE_URI"] = db_uri
     application.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     application.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
     application.config["UPLOAD_DIR"] = upload_dir
+    application.config["SESSION_COOKIE_HTTPONLY"] = True
+    application.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    application.config["SESSION_COOKIE_NAME"] = "buildcost_session"
+    application.config["SESSION_COOKIE_SECURE"] = is_https_prod
+    application.config["PERMANENT_SESSION_LIFETIME"] = timedelta(minutes=60)
+    application.config["WTF_CSRF_TIME_LIMIT"] = 3600
+    application.config["PROPAGATE_EXCEPTIONS"] = bool(is_testing)
 
     if test_config:
         application.config.update(test_config)
 
+    if not application.config.get("TESTING"):
+        application.wsgi_app = ProxyFix(application.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    else:
+        reset_endpoint_rate_limits()
+
     Path(application.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
     db.init_app(application)
+    csrf = CSRFProtect(application)
+    sec_logger = configure_security_logging(application)
 
     with application.app_context():
         ensure_schema()
         if (
             not test_config
+            and not application.config.get("TESTING")
             and os.environ.get("AUTO_SEED_DEMO") == "1"
             and Project.query.count() == 0
         ):
@@ -1018,6 +1121,92 @@ def create_app(test_config: dict | None = None) -> Flask:
         usage_today = AIInteractionLog.query.filter_by(date_key=today_key).count()
         return cfg, factory, today_key, usage_today
 
+    def _is_json_api_request() -> bool:
+        return request.is_json or request.path.endswith(("/assistant/ask", "/assistant/extract"))
+
+    def _is_safe_next_url(target: str | None) -> bool:
+        if not target:
+            return False
+        t = target.strip()
+        return t.startswith("/") and not t.startswith("//") and "\\" not in t
+
+    @application.before_request
+    def load_logged_in_user():
+        g.current_user = None
+        uid = session.get("user_id")
+        if uid is None:
+            return
+        user = db.session.get(User, uid)
+        if user is None or not user.is_active:
+            session.clear()
+            return
+        g.current_user = user
+
+    @application.after_request
+    def add_security_headers(response):
+        is_static = request.path.startswith("/static/")
+        return apply_security_headers(response, cache_no_store=not is_static)
+
+    @application.context_processor
+    def inject_security_context():
+        admin_exists = User.query.filter_by(role="admin").count() > 0
+        has_public_demo = Project.query.filter_by(is_demo=True).first() is not None
+        return {
+            "current_user": getattr(g, "current_user", None),
+            "admin_exists": admin_exists,
+            "has_public_demo": has_public_demo,
+        }
+
+    def login_required(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if getattr(g, "current_user", None) is None:
+                if _is_json_api_request():
+                    return jsonify({"ok": False, "error_code": "AUTH_REQUIRED", "message": "Authentication required."}), 401
+                flash("Please sign in to access this workspace.", "error")
+                next_url = request.full_path.rstrip("?")
+                return redirect(url_for("login", next=next_url))
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    def admin_required(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            user = getattr(g, "current_user", None)
+            if user is None:
+                flash("Please sign in as Administrator.", "error")
+                return redirect(url_for("login", next=request.path))
+            if user.role != "admin":
+                sec_logger.warning(
+                    "ADMIN_ACCESS_DENIED user_id=%s ip=%s path=%s", user.id, get_client_ip(), request.path
+                )
+                abort(403)
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    def _authorize_project(project: Project) -> Project:
+        user = getattr(g, "current_user", None)
+        if user is None:
+            abort(401)
+        if user.role == "admin":
+            return project
+        if project.owner_id is not None and project.owner_id == user.id:
+            return project
+        sec_logger.warning(
+            "AUTHZ_DENIED user_id=%s project_id=%s ip=%s path=%s",
+            user.id,
+            project.id,
+            get_client_ip(),
+            request.path,
+        )
+        abort(403)
+
+    def _get_authorized_project_or_404(project_id: int) -> Project:
+        project = db.get_or_404(Project, project_id)
+        return _authorize_project(project)
+
     @application.route("/health")
     def health_check():
         return jsonify({"status": "ok"}), 200
@@ -1027,23 +1216,314 @@ def create_app(test_config: dict | None = None) -> Flask:
         flash("Uploaded file exceeds the 8 MB size limit.", "error")
         return redirect(request.referrer or url_for("index"))
 
+    @application.errorhandler(CSRFError)
+    def handle_csrf_error(_err):
+        sec_logger.warning("CSRF_FAILED ip=%s path=%s", get_client_ip(), request.path)
+        if _is_json_api_request():
+            return jsonify({"ok": False, "error_code": "CSRF_FAILED", "message": "Invalid or missing CSRF token."}), 400
+        return render_template(
+            "error.html",
+            code=400,
+            title="Security Check Failed (CSRF)",
+            message="Your form session expired or lacked a valid security token. Refresh the page and try again.",
+        ), 400
+
+    @application.errorhandler(403)
+    def handle_forbidden(_err):
+        if _is_json_api_request():
+            return jsonify({"ok": False, "error_code": "FORBIDDEN", "message": "You do not have permission for this resource."}), 403
+        return render_template(
+            "error.html",
+            code=403,
+            title="Access Forbidden",
+            message="You do not have permission to view or modify this resource.",
+        ), 403
+
+    @application.errorhandler(404)
+    def handle_not_found(_err):
+        if _is_json_api_request():
+            return jsonify({"ok": False, "error_code": "NOT_FOUND", "message": "Requested resource not found."}), 404
+        return render_template(
+            "error.html",
+            code=404,
+            title="Page Not Found",
+            message="The requested project or page does not exist.",
+        ), 404
+
+    @application.errorhandler(429)
+    def handle_rate_limit(_err):
+        if _is_json_api_request():
+            return jsonify({"ok": False, "error_code": "RATE_LIMITED", "message": "Too many requests. Please wait and try again."}), 429
+        return render_template(
+            "error.html",
+            code=429,
+            title="Too Many Requests",
+            message="Temporarily rate-limited for security. Please wait before retrying.",
+        ), 429
+
+    @application.errorhandler(500)
+    def handle_server_error(err):
+        sec_logger.error("INTERNAL_SERVER_ERROR path=%s err_type=%s", request.path, type(err).__name__)
+        db.session.rollback()
+        if _is_json_api_request():
+            return jsonify({"ok": False, "error_code": "SERVER_ERROR", "message": "An unexpected internal error occurred."}), 500
+        return render_template(
+            "error.html",
+            code=500,
+            title="Unexpected Server Error",
+            message="An internal error occurred while processing your request. No internal details were exposed.",
+        ), 500
+
+    # ---------- AUTHENTICATION, SINGLE-ADMIN SETUP & RBAC ----------
+
+    @application.route("/setup-admin", methods=["GET", "POST"])
+    def setup_admin():
+        if User.query.filter_by(role="admin").count() > 0:
+            flash("Initial Admin account is already configured. This setup page is permanently locked.", "error")
+            abort(403)
+
+        if request.method == "POST":
+            ip_addr = get_client_ip()
+            allowed, wait_sec = check_endpoint_rate_limit(f"setup-admin:{ip_addr}", max_calls=10, window_seconds=300)
+            if not allowed:
+                return render_template(
+                    "setup_admin.html",
+                    form_data=request.form,
+                    error_msg=f"Too many attempts. Try again in {wait_sec}s.",
+                ), 429
+
+            try:
+                username = validate_username(request.form.get("username", ""))
+                email = validate_email(request.form.get("email", ""))
+                pw = validate_password_strength(request.form.get("password", ""), username=username)
+                confirm = request.form.get("confirm_password", "")
+                if pw != confirm:
+                    raise ValueError("Password and confirmation do not match.")
+                if User.query.filter(db.func.lower(User.username) == username.lower()).first():
+                    raise ValueError("That username is already taken.")
+                if User.query.filter(db.func.lower(User.email) == email.lower()).first():
+                    raise ValueError("That email is already registered.")
+                if User.query.filter_by(role="admin").count() > 0:
+                    abort(403)
+
+                admin = User(
+                    username=username,
+                    email=email,
+                    password_hash=hash_password(pw),
+                    role="admin",
+                    is_active=True,
+                )
+                db.session.add(admin)
+                db.session.flush()
+                # Claim any legacy unowned projects cleanly for the single admin
+                Project.query.filter(Project.owner_id.is_(None)).update({"owner_id": admin.id})
+                db.session.commit()
+
+                session.clear()
+                session["user_id"] = admin.id
+                session["user_role"] = admin.role
+                session.permanent = True
+                sec_logger.info("ADMIN_SETUP_COMPLETED admin_id=%s ip=%s", admin.id, ip_addr)
+                flash(f"Administrator account '{admin.username}' configured. One-time setup is now locked.", "success")
+                return redirect(url_for("index"))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+                return render_template("setup_admin.html", form_data=request.form)
+
+        return render_template("setup_admin.html", form_data=None)
+
+    @application.route("/register", methods=["GET", "POST"])
+    def register():
+        if getattr(g, "current_user", None) is not None:
+            return redirect(url_for("index"))
+
+        if request.method == "POST":
+            ip_addr = get_client_ip()
+            allowed, wait_sec = check_endpoint_rate_limit(f"register:{ip_addr}", max_calls=10, window_seconds=900)
+            if not allowed:
+                flash(f"Too many registration attempts. Retry in {wait_sec} seconds.", "error")
+                return render_template("register.html", form_data=request.form), 429
+
+            try:
+                username = validate_username(request.form.get("username", ""))
+                email = validate_email(request.form.get("email", ""))
+                pw = validate_password_strength(request.form.get("password", ""), username=username)
+                confirm = request.form.get("confirm_password", "")
+                if pw != confirm:
+                    raise ValueError("Password and confirmation do not match.")
+                if User.query.filter(db.func.lower(User.username) == username.lower()).first():
+                    raise ValueError("That username is already registered.")
+                if User.query.filter(db.func.lower(User.email) == email.lower()).first():
+                    raise ValueError("That email address is already registered.")
+
+                user = User(
+                    username=username,
+                    email=email,
+                    password_hash=hash_password(pw),
+                    role="user",  # Never allow role elevation during self-registration
+                    is_active=True,
+                )
+                db.session.add(user)
+                db.session.commit()
+
+                session.clear()
+                session["user_id"] = user.id
+                session["user_role"] = user.role
+                session.permanent = True
+                sec_logger.info("USER_REGISTERED user_id=%s ip=%s", user.id, ip_addr)
+                flash(f"Account created! Welcome, {user.username}.", "success")
+                return redirect(url_for("index"))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+                return render_template("register.html", form_data=request.form)
+
+        return render_template("register.html", form_data=None)
+
+    @application.route("/login", methods=["GET", "POST"])
+    def login():
+        if getattr(g, "current_user", None) is not None:
+            return redirect(url_for("index"))
+
+        if request.method == "POST":
+            username_raw = (request.form.get("username") or "").strip()
+            password_raw = request.form.get("password") or ""
+            ip_addr = get_client_ip()
+
+            allowed, wait_sec = check_login_rate_limit(db, LoginAttempt, username_raw, ip_addr)
+            if not allowed:
+                sec_logger.warning("LOGIN_LOCKOUT ip=%s user=%s wait=%ss", ip_addr, username_raw[:40], wait_sec)
+                flash(
+                    f"Too many failed login attempts. Temporarily locked for {max(1, (wait_sec + 59) // 60)} minute(s).",
+                    "error",
+                )
+                return render_template("login.html", form_data={"username": username_raw}), 429
+
+            user = User.query.filter(db.func.lower(User.username) == username_raw.lower()).first()
+            if user is None or not user.is_active or not verify_password(user.password_hash, password_raw):
+                record_failed_login(db, LoginAttempt, username_raw, ip_addr)
+                sec_logger.warning("LOGIN_FAILED ip=%s user=%s", ip_addr, username_raw[:40])
+                flash("Invalid username or password.", "error")
+                return render_template("login.html", form_data={"username": username_raw}), 401
+
+            clear_login_failures(db, LoginAttempt, username_raw, ip_addr)
+            session.clear()
+            session["user_id"] = user.id
+            session["user_role"] = user.role
+            session.permanent = True
+            sec_logger.info("LOGIN_SUCCESS user_id=%s role=%s ip=%s", user.id, user.role, ip_addr)
+
+            next_url = request.args.get("next") or request.form.get("next")
+            if _is_safe_next_url(next_url):
+                return redirect(next_url)
+            return redirect(url_for("index"))
+
+        return render_template("login.html", form_data=None)
+
+    @application.route("/logout", methods=["POST"])
+    def logout():
+        uid = session.get("user_id")
+        session.clear()
+        if uid is not None:
+            sec_logger.info("LOGOUT user_id=%s ip=%s", uid, get_client_ip())
+        flash("You have been signed out.", "success")
+        return redirect(url_for("login"))
+
+    @application.route("/admin/users")
+    @login_required
+    @admin_required
+    def admin_users():
+        users = User.query.order_by(User.id.asc()).all()
+        projects = Project.query.order_by(Project.id.desc()).all()
+        return render_template("admin_users.html", users=users, projects=projects)
+
+    @application.route("/admin/users/<int:user_id>/toggle", methods=["POST"])
+    @login_required
+    @admin_required
+    def admin_toggle_user(user_id):
+        target = db.get_or_404(User, user_id)
+        if target.role == "admin":
+            flash("The single Administrator account cannot be deactivated.", "error")
+            return redirect(url_for("admin_users"))
+        target.is_active = not target.is_active
+        db.session.commit()
+        sec_logger.info("ADMIN_TOGGLE_USER target_id=%s active=%s by=%s", target.id, target.is_active, g.current_user.id)
+        state = "activated" if target.is_active else "deactivated"
+        flash(f"User '{target.username}' {state}.", "success")
+        return redirect(url_for("admin_users"))
+
+    # ---------- PUBLIC READ-ONLY DEMO SHOWCASE (NO LIVE AI EXECUTION) ----------
+
+    @application.route("/demo")
+    def public_demo():
+        demo_project = Project.query.filter_by(is_demo=True).order_by(Project.id.asc()).first()
+        if demo_project is None:
+            return render_template("demo_public.html", demo_project=None)
+        totals = project_totals(demo_project)
+        abstract = build_abstract_estimate(demo_project, totals)
+        bbs_summary = summarize_bbs(demo_project.bbs_rows)
+        aggregated = aggregate_project_resources(demo_project.items)
+        ml_preview = predict_project_cost(
+            total_built_up_area_m2=max(10.0, totals["total_built_up_area"]),
+            floors=max(1, demo_project.floors),
+            boq_grand_total=totals["grand_total"],
+        )
+        return render_template(
+            "demo_public.html",
+            demo_project=demo_project,
+            totals=totals,
+            abstract=abstract,
+            bbs_summary=bbs_summary,
+            aggregated=aggregated,
+            ml_preview=ml_preview,
+        )
+
+    @application.route("/demo/load", methods=["POST"])
+    def load_public_demo():
+        existing = Project.query.filter_by(is_demo=True).first()
+        if existing is None:
+            _seed_public_demo_project(Path(application.config["UPLOAD_DIR"]))
+            flash("Public Read-Only Demo loaded (AI features require sign-in).", "success")
+        return redirect(url_for("public_demo"))
+
     @application.route("/")
     def index():
-        projects = Project.query.order_by(Project.id.desc()).all()
+        user = getattr(g, "current_user", None)
+        if user is None:
+            demo_proj = Project.query.filter_by(is_demo=True).order_by(Project.id.asc()).first()
+            demo_totals = project_totals(demo_proj) if demo_proj else None
+            return render_template(
+                "index.html",
+                project_cards=[],
+                demo_project=demo_proj,
+                demo_totals=demo_totals,
+            )
+
+        if user.role == "admin":
+            projects = Project.query.order_by(Project.id.desc()).all()
+        else:
+            projects = Project.query.filter_by(owner_id=user.id).order_by(Project.id.desc()).all()
         project_cards = [
             {"project": project, "totals": project_totals(project)} for project in projects
         ]
-        return render_template("index.html", project_cards=project_cards)
+        return render_template("index.html", project_cards=project_cards, demo_project=None, demo_totals=None)
 
     @application.route("/assistant")
+    @login_required
     def assistant_shortcut():
-        latest_project = Project.query.order_by(Project.id.desc()).first()
+        user = g.current_user
+        if user.role == "admin":
+            latest_project = Project.query.order_by(Project.id.desc()).first()
+        else:
+            latest_project = Project.query.filter_by(owner_id=user.id).order_by(Project.id.desc()).first()
         if not latest_project:
             flash("Create a project or load the demo project first to chat with the AI Assistant.", "error")
             return redirect(url_for("index"))
         return redirect(url_for("ai_assistant", project_id=latest_project.id))
 
     @application.route("/projects/demo", methods=["POST"])
+    @login_required
     def load_demo_project():
         project = create_villa_parking_pool_demo(
             db,
@@ -1053,18 +1533,22 @@ def create_app(test_config: dict | None = None) -> Flask:
             sync_item_from_measurement_rows,
             apply_rate_template_to_item,
         )
+        project.owner_id = g.current_user.id
+        project.is_demo = False
+        db.session.commit()
         flash(
-            f"Demo project '{project.name}' loaded with IS 1200 Measurement Book rows and Rate Analyses.",
+            f"Demo project '{project.name}' loaded into your workspace with IS 1200 Measurement Book rows and Rate Analyses.",
             "success",
         )
         return redirect(url_for("project_detail", project_id=project.id))
 
     @application.route("/projects/new", methods=["GET", "POST"])
+    @login_required
     def new_project():
         if request.method == "POST":
             try:
                 fields = _extract_project_fields(request.form)
-                project = Project(**fields)
+                project = Project(owner_id=g.current_user.id, is_demo=False, **fields)
                 db.session.add(project)
                 db.session.commit()
                 flash("Project created. Add items manually, import Excel, or use the IS 1200 Quantity Engine.", "success")
@@ -1085,8 +1569,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/edit", methods=["GET", "POST"])
+    @login_required
     def edit_project(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         if request.method == "POST":
             try:
                 fields = _extract_project_fields(request.form)
@@ -1111,8 +1596,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/delete", methods=["POST"])
+    @login_required
     def delete_project(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         project_name = project.name
         db.session.delete(project)
         db.session.commit()
@@ -1120,8 +1606,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("index"))
 
     @application.route("/projects/<int:project_id>/settings", methods=["POST"])
+    @login_required
     def update_project_settings(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         try:
             project.contingency_pct = safe_percentage(
                 request.form.get("contingency_pct"), "Contingency (%)"
@@ -1140,8 +1627,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("project_detail", project_id=project.id))
 
     @application.route("/projects/<int:project_id>")
+    @login_required
     def project_detail(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         totals = project_totals(project)
         return render_template(
             "project_detail.html",
@@ -1154,8 +1642,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/items", methods=["POST"])
+    @login_required
     def add_item(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         try:
             fields = _extract_item_fields(request.form)
             item = EstimateItem(project_id=project.id, **fields)
@@ -1167,8 +1656,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("project_detail", project_id=project.id))
 
     @application.route("/items/<int:item_id>/edit", methods=["GET", "POST"])
+    @login_required
     def edit_item(item_id):
         item = db.get_or_404(EstimateItem, item_id)
+        _authorize_project(item.project)
         has_mb = len(item.measurement_rows) > 0
         if request.method == "POST":
             try:
@@ -1220,8 +1711,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/items/<int:item_id>/delete", methods=["POST"])
+    @login_required
     def delete_item(item_id):
         item = db.get_or_404(EstimateItem, item_id)
+        _authorize_project(item.project)
         project_id = item.project_id
         db.session.delete(item)
         db.session.commit()
@@ -1229,14 +1722,18 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("project_detail", project_id=project_id))
 
     @application.route("/items/<int:item_id>/measurements")
+    @login_required
     def item_measurements(item_id):
         item = db.get_or_404(EstimateItem, item_id)
+        _authorize_project(item.project)
         summary = measurement_summary(item)
         return render_template("measurement_book.html", item=item, summary=summary)
 
     @application.route("/items/<int:item_id>/measurements/seed", methods=["POST"])
+    @login_required
     def seed_measurement_row(item_id):
         item = db.get_or_404(EstimateItem, item_id)
+        _authorize_project(item.project)
         if item.measurement_rows:
             flash("Measurement Book already has rows for this item.", "error")
             return redirect(url_for("item_measurements", item_id=item.id))
@@ -1266,8 +1763,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("item_measurements", item_id=item.id))
 
     @application.route("/items/<int:item_id>/measurements/add", methods=["POST"])
+    @login_required
     def add_measurement_row(item_id):
         item = db.get_or_404(EstimateItem, item_id)
+        _authorize_project(item.project)
         if item.item_type != "Measured":
             flash("Measurement Book rows can only be added to Measured items.", "error")
             return redirect(url_for("item_measurements", item_id=item.id))
@@ -1340,9 +1839,11 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("item_measurements", item_id=item.id))
 
     @application.route("/measurements/<int:row_id>/delete", methods=["POST"])
+    @login_required
     def delete_measurement_row(row_id):
         row = db.get_or_404(MeasurementRow, row_id)
         item = row.item
+        _authorize_project(item.project)
         item_id = item.id
         try:
             db.session.delete(row)
@@ -1356,8 +1857,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("item_measurements", item_id=item_id))
 
     @application.route("/projects/<int:project_id>/estimator", methods=["GET", "POST"])
+    @login_required
     def quantity_estimator(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         measured_items = [i for i in project.items if i.item_type == "Measured"]
         active_activity = (request.values.get("activity") or "earthwork_excavation").strip()
         if active_activity not in ACTIVITIES:
@@ -1447,8 +1949,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/resources", methods=["GET", "POST"])
+    @login_required
     def project_resources(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         resource_map = ensure_project_resource_rates(project)
         db.session.commit()
 
@@ -1553,9 +2056,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/items/<int:item_id>/rate-analysis", methods=["GET", "POST"])
+    @login_required
     def item_rate_analysis(item_id):
         item = db.get_or_404(EstimateItem, item_id)
-        project = item.project
+        project = _authorize_project(item.project)
         resource_map = ensure_project_resource_rates(project)
         db.session.commit()
 
@@ -1722,9 +2226,11 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/rate-components/<int:comp_id>/delete", methods=["POST"])
+    @login_required
     def delete_rate_component(comp_id):
         comp = db.get_or_404(RateAnalysisComponent, comp_id)
         ra = comp.rate_analysis
+        _authorize_project(ra.item.project)
         item_id = ra.item_id
         db.session.delete(comp)
         db.session.flush()
@@ -1734,22 +2240,29 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("item_rate_analysis", item_id=item_id))
 
     @application.route("/projects/<int:project_id>/import", methods=["POST"])
+    @login_required
     def import_excel(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         file = request.files.get("measurement_file")
-        if not file or not file.filename or not allowed_file(file.filename):
-            flash("Upload a valid .xlsx Excel file using the supplied template.", "error")
+        try:
+            validate_xlsx_upload(file)
+        except ValueError as exc:
+            sec_logger.warning("XLSX_UPLOAD_REJECTED user_id=%s project_id=%s reason=%s", g.current_user.id, project.id, exc)
+            flash(str(exc), "error")
             return redirect(url_for("project_detail", project_id=project.id))
 
         safe_name = secure_filename(file.filename) or "import.xlsx"
-        path = Path(application.config["UPLOAD_DIR"]) / safe_name
+        path = Path(application.config["UPLOAD_DIR"]) / f"{uuid.uuid4().hex}_{safe_name}"
         file.save(path)
+        workbook = None
         try:
-            workbook = load_workbook(path, data_only=True)
+            workbook = load_workbook(path, data_only=True, read_only=True)
             sheet = workbook.active
             header_row = next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), None)
             if not header_row:
                 raise ValueError("The Excel sheet is empty. Row 1 must contain column headings.")
+            if len(header_row) > 50:
+                raise ValueError("Excel sheet exceeds the 50-column safety limit.")
 
             col_map = _parse_excel_header(header_row)
             has_dim_cols = any(k in col_map for k in ("nos", "length", "breadth", "depth"))
@@ -1767,7 +2280,10 @@ def create_app(test_config: dict | None = None) -> Flask:
                 return row_vals[idx]
 
             rows_added = 0
+            max_import_rows = 2000
             for row_num, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), start=2):
+                if row_num - 1 > max_import_rows:
+                    raise ValueError(f"Excel import exceeds the {max_import_rows:,}-row limit per file.")
                 if not row or all(v is None or str(v).strip() == "" for v in row):
                     continue
                 try:
@@ -1799,16 +2315,26 @@ def create_app(test_config: dict | None = None) -> Flask:
         except (BadZipFile, InvalidFileException):
             db.session.rollback()
             flash("Import failed: file is not a valid .xlsx Excel workbook.", "error")
-        except Exception as exc:
+        except ValueError as exc:
             db.session.rollback()
             flash(f"Import failed: {exc}", "error")
+        except Exception:
+            db.session.rollback()
+            sec_logger.warning("XLSX_IMPORT_ERROR user_id=%s project_id=%s", g.current_user.id, project.id)
+            flash("Import failed: could not process the uploaded spreadsheet.", "error")
         finally:
+            if workbook is not None:
+                try:
+                    workbook.close()
+                except Exception:
+                    pass
             path.unlink(missing_ok=True)
         return redirect(url_for("project_detail", project_id=project.id))
 
     @application.route("/projects/<int:project_id>/export.xlsx")
+    @login_required
     def export_excel(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         totals = project_totals(project)
         wb = Workbook()
         ws = wb.active
@@ -1818,9 +2344,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         header_fill = PatternFill("solid", fgColor="183B56")
         bold_font = Font(bold=True)
 
-        ws.append(["Project", project.name])
-        ws.append(["Building type", project.building_type])
-        ws.append(["Location", project.location or "Not specified"])
+        ws.append(_safe_excel_row(["Project", project.name]))
+        ws.append(_safe_excel_row(["Building type", project.building_type]))
+        ws.append(_safe_excel_row(["Location", project.location or "Not specified"]))
         ws.append(["Floors", project.floors])
         ws.append(["Area per floor (m2)", totals["area_per_floor"]])
         ws.append(["Total built-up area (m2)", totals["total_built_up_area"]])
@@ -1846,17 +2372,19 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         for i, item in enumerate(project.items, 1):
             ws.append(
-                [
-                    i,
-                    item.description,
-                    item.item_type,
-                    item.category,
-                    item.measurement_breakdown or "-",
-                    item.unit,
-                    item.quantity,
-                    item.rate,
-                    item.amount,
-                ]
+                _safe_excel_row(
+                    [
+                        i,
+                        item.description,
+                        item.item_type,
+                        item.category,
+                        item.measurement_breakdown or "-",
+                        item.unit,
+                        item.quantity,
+                        item.rate,
+                        item.amount,
+                    ]
+                )
             )
 
         ws.append([])
@@ -1911,22 +2439,24 @@ def create_app(test_config: dict | None = None) -> Flask:
         for item_idx, item in enumerate(project.items, 1):
             for row in item.measurement_rows:
                 mb_ws.append(
-                    [
-                        item_idx,
-                        item.description,
-                        row.sub_description,
-                        row.method,
-                        "Deduct" if row.is_deduction else "Add",
-                        row.nos,
-                        row.length,
-                        row.breadth,
-                        row.depth,
-                        row.multiplier,
-                        row.formula_display,
-                        row.computed_quantity,
-                        row.unit,
-                        row.is_rule,
-                    ]
+                    _safe_excel_row(
+                        [
+                            item_idx,
+                            item.description,
+                            row.sub_description,
+                            row.method,
+                            "Deduct" if row.is_deduction else "Add",
+                            row.nos,
+                            row.length,
+                            row.breadth,
+                            row.depth,
+                            row.multiplier,
+                            row.formula_display,
+                            row.computed_quantity,
+                            row.unit,
+                            row.is_rule,
+                        ]
+                    )
                 )
         mb_widths = [8, 28, 30, 22, 12, 8, 10, 10, 10, 10, 34, 14, 8, 38]
         for idx, width in enumerate(mb_widths, start=1):
@@ -1963,22 +2493,24 @@ def create_app(test_config: dict | None = None) -> Flask:
                 continue
             for comp in ra.components:
                 ra_ws.append(
-                    [
-                        item_idx,
-                        item.description,
-                        ra.template_name,
-                        comp.resource_name,
-                        comp.resource_type,
-                        comp.formula_note or "-",
-                        comp.unit,
-                        comp.base_coefficient,
-                        comp.wastage_pct,
-                        comp.effective_coefficient,
-                        comp.local_rate,
-                        comp.sor_rate,
-                        comp.active_amount,
-                        ra.computed_unit_rate,
-                    ]
+                    _safe_excel_row(
+                        [
+                            item_idx,
+                            item.description,
+                            ra.template_name,
+                            comp.resource_name,
+                            comp.resource_type,
+                            comp.formula_note or "-",
+                            comp.unit,
+                            comp.base_coefficient,
+                            comp.wastage_pct,
+                            comp.effective_coefficient,
+                            comp.local_rate,
+                            comp.sor_rate,
+                            comp.active_amount,
+                            ra.computed_unit_rate,
+                        ]
+                    )
                 )
             ra_ws.append(
                 [
@@ -2071,22 +2603,24 @@ def create_app(test_config: dict | None = None) -> Flask:
 
             for idx, r in enumerate(project.bbs_rows, 1):
                 bbs_ws.append(
-                    [
-                        idx,
-                        r.bar_mark,
-                        r.member_type,
-                        r.shape,
-                        r.diameter_mm,
-                        r.member_count,
-                        r.bars_per_member,
-                        r.total_bars,
-                        r.cutting_length_m,
-                        r.total_length_m,
-                        r.unit_weight_kg_per_m,
-                        r.total_weight_kg,
-                        r.formula_display,
-                        r.assumptions,
-                    ]
+                    _safe_excel_row(
+                        [
+                            idx,
+                            r.bar_mark,
+                            r.member_type,
+                            r.shape,
+                            r.diameter_mm,
+                            r.member_count,
+                            r.bars_per_member,
+                            r.total_bars,
+                            r.cutting_length_m,
+                            r.total_length_m,
+                            r.unit_weight_kg_per_m,
+                            r.total_weight_kg,
+                            r.formula_display,
+                            r.assumptions,
+                        ]
+                    )
                 )
             bbs_sum = summarize_bbs(project.bbs_rows)
             bbs_ws.append([])
@@ -2108,8 +2642,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/export.pdf")
+    @login_required
     def export_pdf(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         totals = project_totals(project)
         output = BytesIO()
         doc = SimpleDocTemplate(
@@ -2322,8 +2857,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/forecast", methods=["GET", "POST"])
+    @login_required
     def forecast(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         totals = project_totals(project)
         # Transparent what-if rate sensitivity arithmetic on verified BOQ items
         scenarios = []
@@ -2393,8 +2929,9 @@ def create_app(test_config: dict | None = None) -> Flask:
     # ---------- STEP 4: BAR BENDING SCHEDULE (BBS) & STRUCTURED BOQ / ABSTRACT ----------
 
     @application.route("/projects/<int:project_id>/boq")
+    @login_required
     def structured_boq(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         totals = project_totals(project)
         abstract = build_abstract_estimate(project, totals)
         bbs_summary = summarize_bbs(project.bbs_rows)
@@ -2407,8 +2944,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/bbs", methods=["GET", "POST"])
+    @login_required
     def project_bbs(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         form_data = None
         if request.method == "POST":
             form_data = request.form
@@ -2464,8 +3002,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/bbs/<int:row_id>/delete", methods=["POST"])
+    @login_required
     def delete_bbs_row(row_id):
         row = db.get_or_404(BarBendingRow, row_id)
+        _authorize_project(row.project)
         pid = row.project_id
         db.session.delete(row)
         db.session.commit()
@@ -2473,8 +3013,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("project_bbs", project_id=pid))
 
     @application.route("/projects/<int:project_id>/bbs/sync-boq", methods=["POST"])
+    @login_required
     def sync_bbs_to_boq(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         if not project.bbs_rows:
             flash("Add at least one BBS bar entry before syncing to BOQ.", "error")
             return redirect(url_for("project_bbs", project_id=project.id))
@@ -2542,8 +3083,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("project_bbs", project_id=project.id))
 
     @application.route("/projects/<int:project_id>/bbs.xlsx")
+    @login_required
     def export_bbs_excel(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         bbs_sum = summarize_bbs(project.bbs_rows)
         wb = Workbook()
         ws = wb.active
@@ -2551,7 +3093,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         header_font = Font(bold=True, color="FFFFFF")
         header_fill = PatternFill("solid", fgColor="183B56")
 
-        ws.append(["Project", project.name])
+        ws.append(_safe_excel_row(["Project", project.name]))
         ws.append(["Standard", "IS 2502 / SP 34 (Unit weight = d²/162 kg/m)"])
         ws.append([])
         ws.append(
@@ -2579,22 +3121,24 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         for idx, r in enumerate(project.bbs_rows, 1):
             ws.append(
-                [
-                    idx,
-                    r.bar_mark,
-                    r.member_type,
-                    r.shape,
-                    r.diameter_mm,
-                    r.member_count,
-                    r.bars_per_member,
-                    r.total_bars,
-                    r.cutting_length_m,
-                    r.total_length_m,
-                    r.unit_weight_kg_per_m,
-                    r.total_weight_kg,
-                    r.formula_display,
-                    r.assumptions,
-                ]
+                _safe_excel_row(
+                    [
+                        idx,
+                        r.bar_mark,
+                        r.member_type,
+                        r.shape,
+                        r.diameter_mm,
+                        r.member_count,
+                        r.bars_per_member,
+                        r.total_bars,
+                        r.cutting_length_m,
+                        r.total_length_m,
+                        r.unit_weight_kg_per_m,
+                        r.total_weight_kg,
+                        r.formula_display,
+                        r.assumptions,
+                    ]
+                )
             )
         ws.append([])
         ws.append(["", "", "", "", "", "", "", "", "", "", "Total (kg)", bbs_sum["total_weight_kg"]])
@@ -2610,8 +3154,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/bbs.pdf")
+    @login_required
     def export_bbs_pdf(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         bbs_sum = summarize_bbs(project.bbs_rows)
         output = BytesIO()
         doc = SimpleDocTemplate(
@@ -2671,27 +3216,32 @@ def create_app(test_config: dict | None = None) -> Flask:
     # ---------- STEP 5: AUTOCAD DXF DRAWING INTEGRATION ----------
 
     @application.route("/projects/<int:project_id>/dxf/sample.dxf")
+    @login_required
     def download_sample_dxf(project_id):
-        db.get_or_404(Project, project_id)
+        _get_authorized_project_or_404(project_id)
         dxf_dir = Path(application.config["UPLOAD_DIR"]) / "dxf_samples"
         sample_path = create_sample_dxf(dxf_dir / "sample_g2_plan.dxf")
         return send_file(sample_path, as_attachment=True, download_name="sample_g2_plan.dxf")
 
     @application.route("/projects/<int:project_id>/dxf", methods=["GET", "POST"])
+    @login_required
     def project_dxf(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         layer_mapping = dict(DEFAULT_LAYER_MAPPING)
 
         if request.method == "POST":
             for role in DEFAULT_LAYER_MAPPING:
                 val = (request.form.get(f"layer_{role}") or "").strip()
                 if val:
-                    layer_mapping[role] = val
+                    layer_mapping[role] = val[:80]
 
             scale_raw = (request.form.get("scale_to_m") or "").strip()
             file = request.files.get("dxf_file")
-            if not file or not file.filename or not file.filename.lower().endswith(".dxf"):
-                flash("Upload a valid AutoCAD .dxf drawing file.", "error")
+            try:
+                validate_dxf_upload(file)
+            except ValueError as exc:
+                sec_logger.warning("DXF_UPLOAD_REJECTED user_id=%s project_id=%s reason=%s", g.current_user.id, project.id, exc)
+                flash(str(exc), "error")
                 return redirect(url_for("project_dxf", project_id=project.id))
 
             try:
@@ -2700,7 +3250,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 dxf_dir.mkdir(parents=True, exist_ok=True)
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
                 safe_name = secure_filename(file.filename) or "drawing.dxf"
-                stored = dxf_dir / f"{stamp}_{safe_name}"
+                stored = dxf_dir / f"{stamp}_{uuid.uuid4().hex[:10]}_{safe_name}"
                 file.save(stored)
 
                 parsed = parse_dxf_file(
@@ -2732,9 +3282,13 @@ def create_app(test_config: dict | None = None) -> Flask:
                     "success",
                 )
                 return redirect(url_for("project_dxf", project_id=project.id))
-            except Exception as exc:
+            except ValueError as exc:
                 db.session.rollback()
-                flash(f"DXF parsing failed: {exc}", "error")
+                flash(f"DXF validation error: {exc}", "error")
+            except Exception:
+                db.session.rollback()
+                sec_logger.warning("DXF_PARSE_ERROR user_id=%s project_id=%s", g.current_user.id, project.id)
+                flash("DXF parsing failed: invalid or corrupted CAD drawing file.", "error")
 
         batches_view = []
         for b in project.dxf_batches:
@@ -2755,9 +3309,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/dxf-items/<int:dxf_item_id>/approve", methods=["POST"])
+    @login_required
     def approve_dxf_item(dxf_item_id):
         dxf_item = db.get_or_404(DxfExtractedItem, dxf_item_id)
-        project = dxf_item.batch.project
+        project = _authorize_project(dxf_item.batch.project)
         if dxf_item.status == "approved":
             flash("This DXF extraction row was already approved and transferred.", "error")
             return redirect(url_for("project_dxf", project_id=project.id))
@@ -2804,8 +3359,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("project_dxf", project_id=project.id))
 
     @application.route("/dxf-items/<int:dxf_item_id>/reject", methods=["POST"])
+    @login_required
     def reject_dxf_item(dxf_item_id):
         dxf_item = db.get_or_404(DxfExtractedItem, dxf_item_id)
+        _authorize_project(dxf_item.batch.project)
         pid = dxf_item.batch.project_id
         dxf_item.status = "rejected"
         db.session.commit()
@@ -2813,8 +3370,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         return redirect(url_for("project_dxf", project_id=pid))
 
     @application.route("/projects/<int:project_id>/assistant")
+    @login_required
     def ai_assistant(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         totals = project_totals(project)
         cfg, _factory, _today_key, usage_today = _get_gemini_runtime()
 
@@ -2852,8 +3410,12 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/assistant/ask", methods=["POST"])
+    @login_required
     def ai_assistant_ask(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
+        allowed, wait_sec = check_endpoint_rate_limit(f"ai-ask:{g.current_user.id}", max_calls=20, window_seconds=60)
+        if not allowed:
+            return jsonify({"ok": False, "error_code": "RATE_LIMITED", "message": f"Too many AI queries. Wait {wait_sec}s."}), 429
         data = request.get_json(silent=True) or request.form
         prompt_text = (data.get("prompt") or "").strip()
         mode = (data.get("mode") or "chat").strip()
@@ -2889,6 +3451,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         log_entry = AIInteractionLog(
             project_id=project.id,
+            user_id=g.current_user.id,
             mode=mode,
             user_prompt=prompt_text,
             assistant_response=json.dumps(result["reply"]),
@@ -2912,8 +3475,12 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/assistant/extract", methods=["POST"])
+    @login_required
     def ai_assistant_extract(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
+        allowed, wait_sec = check_endpoint_rate_limit(f"ai-ext:{g.current_user.id}", max_calls=20, window_seconds=60)
+        if not allowed:
+            return jsonify({"ok": False, "error_code": "RATE_LIMITED", "message": f"Too many extraction requests. Wait {wait_sec}s."}), 429
         data = request.get_json(silent=True) or request.form
         desc_text = (data.get("description") or "").strip()
 
@@ -2931,6 +3498,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         log_entry = AIInteractionLog(
             project_id=project.id,
+            user_id=g.current_user.id,
             mode="extract",
             user_prompt=desc_text,
             assistant_response=json.dumps(result["extraction"]),
@@ -2953,8 +3521,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         )
 
     @application.route("/projects/<int:project_id>/assistant/approve", methods=["POST"])
+    @login_required
     def ai_assistant_approve(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         activity_key = (request.form.get("activity") or "").strip()
         custom_desc = (request.form.get("boq_description") or "").strip()
         rate_raw = (request.form.get("rate") or "").strip()
@@ -2995,8 +3564,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("ai_assistant", project_id=project.id))
 
     @application.route("/projects/<int:project_id>/assistant/clear", methods=["POST"])
+    @login_required
     def ai_assistant_clear(project_id):
-        project = db.get_or_404(Project, project_id)
+        project = _get_authorized_project_or_404(project_id)
         AIInteractionLog.query.filter_by(project_id=project.id, visible_in_chat=True).update(
             {"visible_in_chat": False}
         )
@@ -3017,6 +3587,7 @@ def _seed_public_demo_project(upload_dir: Path) -> None:
         sync_item_from_measurement_rows,
         apply_rate_template_to_item,
     )
+    proj.is_demo = True
     bbs_inputs = [
         dict(
             bar_mark="F1 Footing Bottom Mesh (Both Ways)",
@@ -3112,5 +3683,5 @@ if __name__ == "__main__":
     app.run(
         host=os.environ.get("HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", 5000)),
-        debug=os.environ.get("FLASK_DEBUG", "1") == "1",
+        debug=os.environ.get("FLASK_DEBUG", "0") == "1",
     )

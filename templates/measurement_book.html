@@ -42,6 +42,7 @@
 <div class="note" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
   <span>This item currently has a single initial quantity (<strong>{{ "%.3f"|format(item.quantity) }} {{ item.unit }}</strong>) and no Measurement Book rows yet.</span>
   <form method="post" action="{{ url_for('seed_measurement_row', item_id=item.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <button class="button" type="submit">Convert initial entry to MB Row 1</button>
   </form>
 </div>
@@ -93,6 +94,7 @@
           <td class="small muted">{{ row.is_rule or "—" }}</td>
           <td>
             <form method="post" action="{{ url_for('delete_measurement_row', row_id=row.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button class="link danger" type="submit">Delete</button>
             </form>
           </td>
@@ -126,6 +128,7 @@
   <h2>Add measurement or deduction row</h2>
   <p class="muted small">Enter <strong>Nos × Length × Breadth × Depth</strong> (leave unused dimensions blank; optional Factor multiplies area/weight).</p>
   <form method="post" action="{{ url_for('add_measurement_row', item_id=item.id) }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="form-grid">
       <label>Sub-description
         <input name="sub_description" maxlength="200" placeholder="e.g. Ground floor long walls / Deduct Door D1" required>

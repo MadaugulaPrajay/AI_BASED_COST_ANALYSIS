@@ -29,6 +29,7 @@ def app_instance(tmp_path):
     application = create_app(
         {
             "TESTING": True,
+            "WTF_CSRF_ENABLED": False,
             "SQLALCHEMY_DATABASE_URI": f"sqlite:///{db_path}",
             "UPLOAD_DIR": upload_dir,
             "SECRET_KEY": "test-secret",
@@ -42,7 +43,17 @@ def app_instance(tmp_path):
 
 @pytest.fixture()
 def client(app_instance):
-    return app_instance.test_client()
+    c = app_instance.test_client()
+    c.post(
+        "/setup-admin",
+        data={
+            "username": "testadmin",
+            "email": "admin@test.local",
+            "password": "Test@Password1!",
+            "confirm_password": "Test@Password1!",
+        },
+    )
+    return c
 
 
 def test_built_up_area_and_cost_per_sqm_calculation(app_instance):

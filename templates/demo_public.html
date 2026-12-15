@@ -1,0 +1,129 @@
+{% extends "base.html" %}
+{% block title %}Public Construction Demo · BuildCost{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('index') }}">← Back to home</a>
+
+<div class="project-title">
+  <div>
+    <p class="eyebrow">PUBLIC READ-ONLY ENGINEERING DEMO · NO LIVE AI EXECUTION</p>
+    <h1>{{ demo_project.name if demo_project else "Construction Estimation & Cost Analysis Demo" }}</h1>
+    <p class="muted">Inspect real IS 1200 quantities, Rate Analysis, BBS, AutoCAD DXF metrics, and ML Cost Forecasting. Sign in to create editable projects or run Gemini AI.</p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('register') }}">Create User Account</a>
+    <a class="button primary" href="{{ url_for('login') }}">Sign In to Unlock Full Workspace →</a>
+  </div>
+</div>
+
+<div class="note" style="margin-bottom:16px">
+  <strong>AI Capabilities Notice (Login Required):</strong>
+  This web application also includes an <strong>Explainable Google Gemini AI Construction Assistant</strong> (natural-language building extraction with missing-dimension detection, BOQ &amp; rate-analysis cost audit, and allowlisted Python calculation tool calls). Live AI chat and extraction are disabled in the public unauthenticated demo and become available once you sign in.
+</div>
+
+{% if not demo_project %}
+<section class="panel" style="text-align:center;padding:34px">
+  <h2>Demo Project Not Loaded Yet</h2>
+  <p class="muted">Click below to populate the read-only 2-Storey Villa with Parking Space &amp; Swimming Pool demonstration estimate.</p>
+  <form method="post" action="{{ url_for('load_public_demo') }}" style="margin-top:14px">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="button primary" type="submit">Load Read-Only Demo Estimate →</button>
+  </form>
+</section>
+{% else %}
+
+<div class="metrics">
+  <div class="metric">
+    <span>Built-up area</span>
+    <strong>{{ "%.2f"|format(totals.total_built_up_area) }} m²</strong>
+    <small>{{ "%.2f"|format(totals.area_per_floor) }} m² × {{ demo_project.floors }} floors</small>
+  </div>
+  <div class="metric">
+    <span>Direct items subtotal</span>
+    <strong>₹{{ "{:,.2f}".format(totals.subtotal) }}</strong>
+    <small>Measured ₹{{ "{:,.0f}".format(totals.measured_total) }} · Prov/LS ₹{{ "{:,.0f}".format(totals.provisional_total + totals.lump_sum_total) }}</small>
+  </div>
+  <div class="metric accent">
+    <span>Grand total (incl. GST {{ "%.0f"|format(totals.gst_pct) }}%)</span>
+    <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
+    <small>₹{{ "{:,.2f}".format(totals.cost_per_sqm) }} / m²</small>
+  </div>
+  <div class="metric">
+    <span>ML feasibility benchmark</span>
+    <strong>₹{{ "{:,.2f}".format(ml_preview.predicted_total) }}</strong>
+    <small>{{ ml_preview.selected_model }} · Prototype norm dataset</small>
+  </div>
+</div>
+
+<section class="panel">
+  <h2>1. Detailed BOQ &amp; Measurement Breakdown ({{ demo_project.items|length }} items)</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>#</th><th>Work Section</th><th>Description</th><th>Category</th><th>Unit</th><th class="num">Qty</th><th class="num">Rate (₹)</th><th class="num">Amount (₹)</th></tr>
+      </thead>
+      <tbody>
+        {% for item in demo_project.items %}
+        <tr>
+          <td>{{ loop.index }}</td>
+          <td><span class="badge">{{ item.work_section }}</span></td>
+          <td>{{ item.description }}</td>
+          <td>{{ item.category }}</td>
+          <td>{{ item.unit }}</td>
+          <td class="num">{{ "%.3f"|format(item.quantity) }}</td>
+          <td class="num">{{ "{:,.2f}".format(item.rate) }}</td>
+          <td class="num"><strong>{{ "{:,.2f}".format(item.amount) }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<div class="two-col">
+  <section class="panel">
+    <h2>2. Work-Section Abstract</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Section</th><th class="num">Items</th><th class="num">Subtotal (₹)</th></tr></thead>
+        <tbody>
+          {% for sec in abstract.sections %}
+          <tr><td><strong>{{ sec.name }}</strong></td><td class="num">{{ sec["items"]|length }}</td><td class="num">₹{{ "{:,.2f}".format(sec.subtotal) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>3. Key Material &amp; Labour Summary</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Category</th><th class="num">Local Market Cost (₹)</th><th class="num">Sample SOR Cost (₹)</th></tr></thead>
+        <tbody>
+          <tr><td>Materials (Cement, Steel, Bricks, Sand, etc.)</td><td class="num">₹{{ "{:,.2f}".format(aggregated.summary.local_material_cost) }}</td><td class="num">₹{{ "{:,.2f}".format(aggregated.summary.sor_material_cost) }}</td></tr>
+          <tr><td>Labour (Mason, Helper, Bar Bender, etc.)</td><td class="num">₹{{ "{:,.2f}".format(aggregated.summary.local_labour_cost) }}</td><td class="num">₹{{ "{:,.2f}".format(aggregated.summary.sor_labour_cost) }}</td></tr>
+          <tr><td>Equipment / Plant</td><td class="num">₹{{ "{:,.2f}".format(aggregated.summary.local_equipment_cost) }}</td><td class="num">₹{{ "{:,.2f}".format(aggregated.summary.sor_equipment_cost) }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+{% if demo_project.bbs_rows %}
+<section class="panel">
+  <h2>4. Bar Bending Schedule (IS 2502 / SP 34) — {{ bbs_summary.total_weight_kg|round(3) }} kg ({{ bbs_summary.total_weight_tonnes }} tonnes)</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Bar Mark</th><th>Member</th><th class="num">Dia (mm)</th><th class="num">Total Bars</th><th class="num">Cut Len (m)</th><th class="num">Weight (kg)</th></tr></thead>
+      <tbody>
+        {% for b in demo_project.bbs_rows %}
+        <tr><td>{{ b.bar_mark }}</td><td>{{ b.member_type }}</td><td class="num">{{ "%g"|format(b.diameter_mm) }}</td><td class="num">{{ b.total_bars }}</td><td class="num">{{ "%.3f"|format(b.cutting_length_m) }}</td><td class="num"><strong>{{ "%.3f"|format(b.total_weight_kg) }}</strong></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% endif %}
+{% endblock %}

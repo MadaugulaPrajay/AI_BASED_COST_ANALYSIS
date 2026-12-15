@@ -10,9 +10,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Local SQLite database & uploads
+# Local SQLite database, backups & uploads
 construction.db
 *.sqlite
 *.db
+backups/
 uploads/*
 !uploads/.gitkeep
+.flask_secret

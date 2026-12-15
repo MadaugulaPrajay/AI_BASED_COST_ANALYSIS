@@ -40,12 +40,23 @@ def client(tmp_path):
     application = create_app(
         {
             "TESTING": True,
+            "WTF_CSRF_ENABLED": False,
             "SQLALCHEMY_DATABASE_URI": f"sqlite:///{db_file}",
             "UPLOAD_DIR": str(tmp_path / "uploads"),
         }
     )
     with application.app_context():
-        yield application.test_client()
+        c = application.test_client()
+        c.post(
+            "/setup-admin",
+            data={
+                "username": "testadmin",
+                "email": "admin@test.local",
+                "password": "Test@Password1!",
+                "confirm_password": "Test@Password1!",
+            },
+        )
+        yield c
 
 
 def _create_project(client, name="G+2 Verification", area_per_floor=120.0, floors=3):

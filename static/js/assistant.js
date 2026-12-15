@@ -1,4 +1,9 @@
 (function () {
+  function getCsrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute("content") || "" : "";
+  }
+
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -76,7 +81,10 @@
     try {
       const resp = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": getCsrfToken(),
+        },
         body: JSON.stringify({ prompt, mode }),
       });
       const data = await resp.json();
@@ -115,6 +123,12 @@
       const card = el("form", "extract-card stack");
       card.method = "post";
       card.action = approveUrl;
+
+      const hiddenCsrf = el("input");
+      hiddenCsrf.type = "hidden";
+      hiddenCsrf.name = "csrf_token";
+      hiddenCsrf.value = getCsrfToken();
+      card.appendChild(hiddenCsrf);
 
       const head = el("div", "section-head");
       head.style.margin = "0";
@@ -279,7 +293,10 @@
         try {
           const resp = await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRFToken": getCsrfToken(),
+            },
             body: JSON.stringify({ description: textVal }),
           });
           const data = await resp.json();

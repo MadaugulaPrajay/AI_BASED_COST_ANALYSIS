@@ -19,6 +19,7 @@
 {% set gst_val = form_data.get('gst_pct') if form_data is not none else (project.gst_pct if is_edit else 18.0) %}
 
 <form class="panel form-grid" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <label class="full">Project name
     <input name="name" required maxlength="160" value="{{ name_val }}">
   </label>
@@ -61,21 +62,4 @@
   </div>
 </form>
 
-<script>
-(function () {
-  const floorsInput = document.getElementById("floors-input");
-  const areaInput = document.getElementById("area-input");
-  const totalPreview = document.getElementById("total-area-preview");
-  const formulaPreview = document.getElementById("area-formula-preview");
-  function updateAreaPreview() {
-    const floors = parseFloat(floorsInput.value) || 0;
-    const area = parseFloat(areaInput.value) || 0;
-    totalPreview.textContent = (floors * area).toFixed(2);
-    formulaPreview.textContent = area.toFixed(2) + " m² × " + floors + " floor(s)";
-  }
-  floorsInput.addEventListener("input", updateAreaPreview);
-  areaInput.addEventListener("input", updateAreaPreview);
-  updateAreaPreview();
-})();
-</script>
 {% endblock %}
