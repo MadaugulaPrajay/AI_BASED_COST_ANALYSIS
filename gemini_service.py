@@ -319,7 +319,7 @@ def load_gemini_config(env_path: Optional[Path] = None, override_env: bool = Tru
 
 def create_gemini_client(api_key: str) -> genai.Client:
     """Create a Google Gen AI SDK client for the supplied API key."""
-    return genai.Client(api_key=api_key)
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
 
 
 def _map_api_error(exc: Exception, cfg: GeminiConfig) -> dict:
@@ -461,8 +461,8 @@ def test_gemini_connection(
             "model": cfg.model,
             "error_code": "MISSING_API_KEY",
             "message": (
-                "GEMINI_API_KEY is not configured. Open the project .env file, "
-                "paste your Google AI Studio API key, save it, and retry."
+                "GEMINI_API_KEY is not configured. Set it in your local .env file "
+                "(or in your host environment variables such as Railway Variables) and retry."
             ),
             "reply_preview": "",
         }
@@ -587,7 +587,7 @@ def ask_construction_assistant(
             "ok": False,
             "model": cfg.model,
             "error_code": "MISSING_API_KEY",
-            "message": "GEMINI_API_KEY is missing or still set to a placeholder in .env.",
+            "message": "GEMINI_API_KEY is missing or still set to a placeholder (set it in local .env or deployment environment variables such as Railway Variables).",
         }
 
     if usage_count_today >= cfg.daily_limit:
@@ -778,7 +778,7 @@ def extract_building_requirements(
             "ok": False,
             "model": cfg.model,
             "error_code": "MISSING_API_KEY",
-            "message": "GEMINI_API_KEY is missing or still set to a placeholder in .env.",
+            "message": "GEMINI_API_KEY is missing or still set to a placeholder (set it in local .env or deployment environment variables such as Railway Variables).",
         }
 
     if usage_count_today >= cfg.daily_limit:

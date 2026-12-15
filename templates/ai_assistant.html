@@ -14,7 +14,7 @@
   </div>
   <div class="actions">
     <span class="badge {{ 'add' if ai_configured else 'deduct' }}">
-      {{ "Gemini Connected" if ai_configured else "API Key Missing in .env" }}
+      {{ "Gemini Connected" if ai_configured else "API Key Missing (.env / Host Env)" }}
     </span>
     <span class="badge" id="usage-badge">Daily requests: {{ usage_today }} / {{ daily_limit }}</span>
     <form class="inline-form" method="post" action="{{ url_for('ai_assistant_clear', project_id=project.id) }}">
