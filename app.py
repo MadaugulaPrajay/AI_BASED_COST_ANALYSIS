@@ -971,9 +971,27 @@ def _parse_excel_header(header_row) -> dict[str, int]:
 
 def create_app(test_config: dict | None = None) -> Flask:
     application = Flask(__name__)
-    upload_dir = BASE_DIR / "uploads"
+    data_dir = Path(os.environ["DATA_DIR"]) if os.environ.get("DATA_DIR") else BASE_DIR
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_uri = (os.environ.get("DATABASE_URL") or "").strip()
+    if db_uri.startswith("postgres://"):
+        db_uri = db_uri.replace("postgres://", "postgresql://", 1)
+    if not db_uri:
+        db_path = (
+            Path(os.environ["SQLITE_DB_PATH"])
+            if os.environ.get("SQLITE_DB_PATH")
+            else (data_dir / "construction.db")
+        )
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        db_uri = "sqlite:///" + str(db_path)
+
+    upload_dir = (
+        Path(os.environ["UPLOAD_DIR"])
+        if os.environ.get("UPLOAD_DIR")
+        else ((data_dir / "uploads") if os.environ.get("DATA_DIR") else (BASE_DIR / "uploads"))
+    )
     application.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-development-key")
-    application.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///" + str(BASE_DIR / "construction.db")
+    application.config["SQLALCHEMY_DATABASE_URI"] = db_uri
     application.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     application.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
     application.config["UPLOAD_DIR"] = upload_dir
@@ -986,6 +1004,12 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     with application.app_context():
         ensure_schema()
+        if (
+            not test_config
+            and os.environ.get("AUTO_SEED_DEMO") == "1"
+            and Project.query.count() == 0
+        ):
+            _seed_public_demo_project(Path(application.config["UPLOAD_DIR"]))
 
     def _get_gemini_runtime():
         cfg = application.config.get("GEMINI_CONFIG") or load_gemini_config()
@@ -993,6 +1017,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         today_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         usage_today = AIInteractionLog.query.filter_by(date_key=today_key).count()
         return cfg, factory, today_key, usage_today
+
+    @application.route("/health")
+    def health_check():
+        return jsonify({"status": "ok"}), 200
 
     @application.errorhandler(RequestEntityTooLarge)
     def handle_file_too_large(_err):
@@ -2979,7 +3007,110 @@ def create_app(test_config: dict | None = None) -> Flask:
     return application
 
 
+def _seed_public_demo_project(upload_dir: Path) -> None:
+    """Populate Demo Project #1 (plus BBS & sample DXF) when AUTO_SEED_DEMO=1 on fresh deployments."""
+    proj = create_villa_parking_pool_demo(
+        db,
+        Project,
+        EstimateItem,
+        MeasurementRow,
+        sync_item_from_measurement_rows,
+        apply_rate_template_to_item,
+    )
+    bbs_inputs = [
+        dict(
+            bar_mark="F1 Footing Bottom Mesh (Both Ways)",
+            member_type="Footing",
+            shape="straight_or_u_bar",
+            diameter_mm=12,
+            member_count=24,
+            cover_mm=50,
+            member_length=1.50,
+            cover_ends=2,
+            end_leg_1=0.15,
+            end_leg_2=0.15,
+            bends_90=2,
+            dist_length_m=1.50,
+            spacing_mm=150,
+            deduct_cover_from_dist=True,
+        ),
+        dict(
+            bar_mark="C1 Column Main Vertical Bars",
+            member_type="Column",
+            shape="straight_or_u_bar",
+            diameter_mm=16,
+            member_count=12,
+            cover_mm=40,
+            member_length=6.80,
+            cover_ends=1,
+            end_leg_1=0.30,
+            end_leg_2=0.0,
+            bends_90=1,
+            lap_count=1,
+            lap_d_factor=50,
+            bars_per_member=6,
+        ),
+        dict(
+            bar_mark="C1 Column Lateral Ties (Stirrups)",
+            member_type="Column",
+            shape="rectangular_stirrup",
+            diameter_mm=8,
+            member_count=12,
+            cover_mm=40,
+            member_width=0.30,
+            member_depth=0.45,
+            n_hooks=2,
+            hook_d_factor=10,
+            bends_90=3,
+            bends_135=2,
+            bars_per_member=42,
+        ),
+        dict(
+            bar_mark="S1 Roof & Floor Slab Main Cranked Bars",
+            member_type="Slab",
+            shape="cranked_slab_bar",
+            diameter_mm=10,
+            member_count=2,
+            cover_mm=20,
+            member_length=10.0,
+            cover_ends=2,
+            crank_count=1,
+            crank_depth_mm=80,
+            bends_45=2,
+            dist_length_m=12.0,
+            spacing_mm=150,
+            deduct_cover_from_dist=True,
+        ),
+    ]
+    for kwargs in bbs_inputs:
+        db.session.add(BarBendingRow(project_id=proj.id, **calculate_bbs_bar(**kwargs)))
+
+    dxf_path = create_sample_dxf(upload_dir / "dxf" / f"project_{proj.id}" / "villa_floor_plan_sample.dxf")
+    parsed = parse_dxf_file(dxf_path)
+    batch = DxfImportBatch(
+        project_id=proj.id,
+        original_filename="villa_floor_plan_sample.dxf",
+        stored_path=str(dxf_path),
+        insunits_code=parsed["insunits_code"],
+        unit_label=parsed["unit_label"],
+        scale_to_m=parsed["scale_to_m"],
+        scale_note=parsed["scale_note"],
+        layers_found=json.dumps(parsed["layers_found"]),
+        unsupported_entities=json.dumps(parsed["unsupported_entities"]),
+        warnings=json.dumps(parsed["warnings"]),
+    )
+    db.session.add(batch)
+    db.session.flush()
+    for ex in parsed["extracted_items"]:
+        db.session.add(DxfExtractedItem(batch_id=batch.id, **ex))
+    db.session.commit()
+
+
 app = create_app()
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", 5000)),
+        debug=os.environ.get("FLASK_DEBUG", "1") == "1",
+    )
