@@ -51,6 +51,12 @@
 </div>
 
 <section class="panel">
+  <h2>Local Market vs. SOR Cost Comparison</h2>
+  <p class="muted small">Visual comparison of aggregated Material, Labour, Equipment, and Analysed BOQ costs.</p>
+  <div data-chart='{{ chart_resources_json }}'></div>
+</section>
+
+<section class="panel">
   <div class="section-head" style="margin-top:0">
     <h2>1. Total material, labour &amp; equipment requirement statement</h2>
     <span class="muted">{{ aggregated.resources|length }} resource(s) aggregated from {{ aggregated.item_comparisons|length }} BOQ item(s)</span>

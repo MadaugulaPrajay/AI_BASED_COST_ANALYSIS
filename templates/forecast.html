@@ -113,6 +113,7 @@
         </tbody>
       </table>
     </div>
+    <div style="margin-top:12px" data-chart='{{ chart_models_json }}'></div>
 
     <h3 style="margin-top:18px">3. Factors explaining this prediction</h3>
     <p class="small muted">Baseline (1 floor, Standard, Isolated, 1.00× indices): ₹{{ "{:,.2f}".format(ml_forecast.reference_baseline) }}</p>
@@ -131,6 +132,7 @@
 
 <section class="panel">
   <h2>4. Cement &amp; steel price what-if sensitivity (ML benchmark)</h2>
+  <div style="margin-bottom:16px" data-chart='{{ chart_sensitivity_json }}'></div>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Price Shift</th><th class="num">Cement Shift Only</th><th class="num">Steel Shift Only</th><th class="num">Both Cement &amp; Steel Shift</th></tr></thead>

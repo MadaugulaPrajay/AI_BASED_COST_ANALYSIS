@@ -78,16 +78,20 @@ The application currently accepts `.xlsx` files only.
   - Trains and compares 3 `scikit-learn` regression models (`Ridge Regression`, `Random Forest`, `Gradient Boosting`) on a documented normative Indian residential benchmark dataset (`data/residential_benchmark_cost_data.csv`, 80/20 hold-out test split reporting `MAE`, `RMSE`, and `R²`).
   - **Honest Dataset Disclosure:** The bundled CSV is an engineered synthetic normative benchmark dataset for demonstration and early-stage budgeting — it is *not* private historical contractor tender data.
   - Displays ±1.96×RMSE uncertainty bounds, feature factor impacts, cement/steel price what-if sensitivity, and side-by-side comparison against the project's verified Python BOQ grand total.
-- **Security Layer (`security.py`, `/setup-admin`, `/login`, `/register`, `/admin/users`, `/demo`):**
+- **Security Layer (`security.py`, `/setup-admin`, `/login`, `/register`, `/account/password`, `/admin/users`, `/demo`):**
   - **Single-Admin One-Time Setup (`/setup-admin`):** Zero hardcoded admin passwords. Visit `/setup-admin` once on first deployment to create the single Administrator account (`role='admin'`); setup permanently locks (`403`) once configured and assigns orphaned legacy projects to the Admin.
-  - **Authentication & RBAC:** Werkzeug PBKDF2-SHA256 password hashing, login/registration/logout, project ownership enforcement across every BOQ, MB, Rate Analysis, BBS, DXF, Forecast, Export, and Gemini AI endpoint (`403` against cross-user IDOR), plus Admin user governance (`/admin/users`).
+  - **Authentication, Password Change & RBAC:** Werkzeug PBKDF2-SHA256 password hashing, login/registration/logout, `/account/password` with session refresh, project ownership enforcement across every BOQ, MB, Rate Analysis, BBS, DXF, Forecast, Verification, Export, and Gemini AI endpoint (`403` against cross-user IDOR), plus Admin user & audit log governance (`/admin/users`).
   - **Public Read-Only Demo (`/demo`):** Allows unauthenticated visitors to view the demo estimate without exposing live Gemini AI execution, while clearly indicating that AI features unlock after signing in.
-  - **Session, CSRF, Brute-Force & Upload Defense:** Global `Flask-WTF` CSRF tokens on all POST forms and AJAX JSON calls, `HttpOnly`/`SameSite=Lax`/`Secure` (HTTPS) session cookies with 60-min expiration and `session.clear()` fixation defense, SQLite-backed 15-min login lockout after 5 failures, strict `script-src 'self'` CSP + HTTP security headers, `.xlsx` ZIP magic-byte + row-cap validation, `.dxf` content/entity limits, Excel formula-injection neutralization, and secret-redacting logs.
+  - **Session, CSRF, Brute-Force, Audit Log & Upload Defense:** Global `Flask-WTF` CSRF tokens on all POST forms and AJAX JSON calls, `HttpOnly`/`SameSite=Lax`/`Secure` (HTTPS) session cookies with 60-min expiration and `session.clear()` fixation defense, SQLite-backed `LoginAttempt` lockout, SQLite `RateLimitBucket` throttling, `SecurityEvent` audit log, strict `script-src 'self'` CSP + HTTP security headers, `.xlsx` ZIP magic-byte + row-cap validation, `.dxf` content/entity limits, Excel formula-injection neutralization, and secret-redacting logs.
+- **Stage 7 — Viva Analytics & Verification Audit (`verification_engine.py`, `static/js/charts.js`, `/projects/<id>/verification`):**
+  - Zero-CDN local SVG cost visualization charts on **Structured BOQ** (Work-Section split & Category breakdown), **Resource Statement** (Local Market vs. SOR grouped comparison), **ML Forecasting** (Hold-out MAE/RMSE & Cement/Steel sensitivity curves), and **Public Demo**.
+  - **Verification & Rounding Audit (`/projects/<id>/verification`, `/projects/<id>/verification.pdf`):** Live project arithmetic reconciliation plus side-by-side manual vs. Python engine cross-check for a G+2 Residential benchmark (`12 m × 10 m × 3 floors = 360 m²`), exportable as PDF.
 
 ## Project structure
 ```text
 ├── app.py                   # Flask app factory, SQLAlchemy models, routes, Excel/PDF exports
-├── security.py              # Auth validation, brute-force limiter, upload checks, CSP & logging
+├── security.py              # Auth validation, brute-force & DB rate limits, upload checks, audit log
+├── verification_engine.py   # G+2 manual-vs-software cross-check & project arithmetic audit
 ├── calculations.py          # Validation helpers, totals, markups, GST, cost/m²
 ├── quantity_engine.py       # IS 1200 13-activity quantity takeoff engine
 ├── rate_engine.py           # Material/labour/equipment rate analysis & resource aggregation
@@ -99,8 +103,8 @@ The application currently accepts `.xlsx` files only.
 ├── demo_data.py             # 2-Storey Villa + Parking & Swimming Pool demonstration seeder
 ├── data/                    # Normative residential cost benchmark CSV
 ├── templates/               # Jinja2 HTML views
-├── static/                  # CSS, JS, and sample Excel import template
-├── tests/                   # Pytest verification suite (Stages 1–6 & G+2 benchmark checks)
+├── static/                  # CSS, CSP-safe JS (including SVG charts), sample Excel template
+├── tests/                   # Pytest verification suite (52 tests covering Stages 1–7 & Security)
 ├── .env.example             # Environment variable template (copy to .env)
 ├── .gitignore               # Excludes .env, .venv, construction.db, uploads/*
 └── requirements.txt

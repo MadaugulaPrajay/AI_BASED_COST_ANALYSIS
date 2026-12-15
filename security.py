@@ -71,23 +71,24 @@ def resolve_secret_key(data_dir: Path, testing: bool = False) -> str:
     return generated
 
 
+def _redact_string(text: str) -> str:
+    msg = str(text or "")
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if api_key and api_key in msg:
+        msg = msg.replace(api_key, "[REDACTED_API_KEY]")
+    secret_key = (os.environ.get("SECRET_KEY") or "").strip()
+    if secret_key and len(secret_key) >= 8 and secret_key in msg:
+        msg = msg.replace(secret_key, "[REDACTED_SECRET]")
+    msg = re.sub(r"AIza[0-9A-Za-z_-]{15,}", "[REDACTED_API_KEY]", msg)
+    msg = re.sub(r"(?i)(password|passwd|secret_key|api_key|token)\s*=\s*([^\s,;]+)", r"\1=[REDACTED]", msg)
+    return msg
+
+
 class SecretRedactingFilter(logging.Filter):
     """Mask API keys, secrets, and password fields before emitting security logs."""
 
-    _KEY_PATTERN = re.compile(r"AIza[0-9A-Za-z_-]{15,}")
-    _PAIR_PATTERN = re.compile(r"(?i)(password|passwd|secret_key|api_key|token)\s*=\s*([^\s,;]+)")
-
     def filter(self, record: logging.LogRecord) -> bool:
-        msg = record.getMessage()
-        api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-        if api_key and api_key in msg:
-            msg = msg.replace(api_key, "[REDACTED_API_KEY]")
-        secret_key = (os.environ.get("SECRET_KEY") or "").strip()
-        if secret_key and len(secret_key) >= 8 and secret_key in msg:
-            msg = msg.replace(secret_key, "[REDACTED_SECRET]")
-        msg = self._KEY_PATTERN.sub("[REDACTED_API_KEY]", msg)
-        msg = self._PAIR_PATTERN.sub(r"\1=[REDACTED]", msg)
-        record.msg = msg
+        record.msg = _redact_string(record.getMessage())
         record.args = ()
         return True
 
@@ -209,8 +210,33 @@ def clear_login_failures(db, LoginAttempt, username: str, ip_addr: str) -> None:
             db.session.commit()
 
 
-def check_endpoint_rate_limit(bucket_key: str, max_calls: int, window_seconds: int) -> tuple[bool, int]:
-    """Sliding-window in-process rate limiter for abuse-sensitive endpoints."""
+def check_endpoint_rate_limit(
+    bucket_key: str,
+    max_calls: int,
+    window_seconds: int,
+    db=None,
+    RateLimitBucket=None,
+) -> tuple[bool, int]:
+    """SQLite-backed (when DB supplied) or in-process sliding-window rate limiter."""
+    if db is not None and RateLimitBucket is not None:
+        now = _utc_now_naive()
+        rec = RateLimitBucket.query.filter_by(key=bucket_key).first()
+        if rec is None:
+            db.session.add(RateLimitBucket(key=bucket_key, request_count=1, window_start=now))
+            db.session.commit()
+            return True, 0
+        elapsed = (now - rec.window_start).total_seconds() if rec.window_start else window_seconds + 1
+        if elapsed >= window_seconds:
+            rec.request_count = 1
+            rec.window_start = now
+            db.session.commit()
+            return True, 0
+        if rec.request_count >= max_calls:
+            return False, max(1, int(window_seconds - elapsed))
+        rec.request_count += 1
+        db.session.commit()
+        return True, 0
+
     now = time.monotonic()
     cutoff = now - window_seconds
     with _RATE_LOCK:
@@ -222,6 +248,33 @@ def check_endpoint_rate_limit(bucket_key: str, max_calls: int, window_seconds: i
             return False, retry_after
         q.append(now)
     return True, 0
+
+
+def record_security_event(
+    db,
+    SecurityEvent,
+    event_type: str,
+    *,
+    actor_user_id=None,
+    actor_username: str = "",
+    ip_address: str = "",
+    target_path: str = "",
+    details: str = "",
+) -> None:
+    """Persist a sanitized security audit event to SQLite without breaking main request flow."""
+    try:
+        ev = SecurityEvent(
+            event_type=(event_type or "EVENT")[:60],
+            actor_user_id=actor_user_id,
+            actor_username=(actor_username or "")[:60],
+            ip_address=(ip_address or "")[:64],
+            target_path=(target_path or "")[:180],
+            details=_redact_string(details)[:250],
+        )
+        db.session.add(ev)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
 
 
 def reset_endpoint_rate_limits() -> None:

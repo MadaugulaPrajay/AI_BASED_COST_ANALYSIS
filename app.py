@@ -102,6 +102,10 @@ from forecasting_engine import (
     FOUNDATION_TYPES,
     predict_project_cost,
 )
+from verification_engine import (
+    audit_project_consistency,
+    run_g2_benchmark_cross_check,
+)
 from security import (
     apply_security_headers,
     check_endpoint_rate_limit,
@@ -111,6 +115,7 @@ from security import (
     get_client_ip,
     hash_password,
     record_failed_login,
+    record_security_event,
     reset_endpoint_rate_limits,
     resolve_secret_key,
     sanitize_excel_cell,
@@ -155,6 +160,24 @@ class LoginAttempt(db.Model):
     failed_count = db.Column(db.Integer, default=0, nullable=False)
     window_start = db.Column(db.DateTime, nullable=False)
     locked_until = db.Column(db.DateTime, nullable=True)
+
+
+class RateLimitBucket(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    key = db.Column(db.String(120), unique=True, nullable=False, index=True)
+    request_count = db.Column(db.Integer, default=0, nullable=False)
+    window_start = db.Column(db.DateTime, nullable=False)
+
+
+class SecurityEvent(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    event_type = db.Column(db.String(60), nullable=False, index=True)
+    actor_user_id = db.Column(db.Integer, nullable=True)
+    actor_username = db.Column(db.String(60), default="", nullable=False)
+    ip_address = db.Column(db.String(64), default="", nullable=False)
+    target_path = db.Column(db.String(180), default="", nullable=False)
+    details = db.Column(db.String(250), default="", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 
 class Project(db.Model):
@@ -647,6 +670,76 @@ ALLOWED_MIGRATION_TABLES = {"project", "estimate_item", "measurement_row", "ai_i
 
 def _safe_excel_row(row_values) -> list:
     return [sanitize_excel_cell(val) for val in row_values]
+
+
+def _build_boq_charts(abstract: dict) -> tuple[str, str]:
+    sec_chart = json.dumps(
+        {
+            "type": "hbar",
+            "title": "Work-Section Cost Distribution",
+            "items": [{"label": s["name"], "value": round(float(s["subtotal"]), 2)} for s in abstract["sections"]],
+        }
+    )
+    cat_chart = json.dumps(
+        {
+            "type": "hbar",
+            "title": "Top BOQ Categories",
+            "items": [{"label": c["category"], "value": round(float(c["amount"]), 2)} for c in abstract["category_rows"][:7]],
+        }
+    )
+    return sec_chart, cat_chart
+
+
+def _build_resources_chart(aggregated: dict) -> str:
+    s = aggregated["summary"]
+    return json.dumps(
+        {
+            "type": "grouped_bar",
+            "title": "Local Market vs Sample SOR Cost Comparison",
+            "categories": ["Materials", "Labour", "Equipment", "BOQ Analysed Total"],
+            "series": [
+                {
+                    "name": "Local Market (INR)",
+                    "color": "#183b56",
+                    "values": [s["local_material_cost"], s["local_labour_cost"], s["local_equipment_cost"], s["boq_local_total"]],
+                },
+                {
+                    "name": "SOR Rates (INR)",
+                    "color": "#247ba0",
+                    "values": [s["sor_material_cost"], s["sor_labour_cost"], s["sor_equipment_cost"], s["boq_sor_total"]],
+                },
+            ],
+        }
+    )
+
+
+def _build_forecast_charts(ml_forecast: dict) -> tuple[str, str]:
+    sens = ml_forecast["material_sensitivity"]
+    sens_chart = json.dumps(
+        {
+            "type": "line_sensitivity",
+            "title": "Material Price Sensitivity (-15% to +20%)",
+            "x_labels": [f"{r['pct_change']:+d}%" for r in sens],
+            "series": [
+                {"name": "Cement Shift Only", "color": "#247ba0", "values": [r["cement_only_total"] for r in sens]},
+                {"name": "Steel Shift Only", "color": "#c98200", "values": [r["steel_only_total"] for r in sens]},
+                {"name": "Cement + Steel Combined", "color": "#183b56", "values": [r["both_materials_total"] for r in sens]},
+            ],
+        }
+    )
+    metrics = ml_forecast["model_metrics"]
+    model_chart = json.dumps(
+        {
+            "type": "grouped_bar",
+            "title": "ML Hold-Out Error Comparison (Lower MAE/RMSE is better)",
+            "categories": [m["model_name"] for m in metrics],
+            "series": [
+                {"name": "Hold-Out MAE (INR)", "color": "#2b908f", "values": [m["test_mae"] for m in metrics]},
+                {"name": "Hold-Out RMSE (INR)", "color": "#183b56", "values": [m["test_rmse"] for m in metrics]},
+            ],
+        }
+    )
+    return sens_chart, model_chart
 
 
 def _migrate_table_columns(conn, table_name: str, migrations: dict[str, str]) -> None:
@@ -1170,6 +1263,23 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         return wrapped
 
+    def _log_audit(event_type: str, details: str = "", actor=None) -> None:
+        user_obj = actor if actor is not None else getattr(g, "current_user", None)
+        uid = getattr(user_obj, "id", None)
+        uname = getattr(user_obj, "username", "") or ""
+        ip_addr = get_client_ip()
+        path = (request.path or "")[:180]
+        record_security_event(
+            db,
+            SecurityEvent,
+            event_type,
+            actor_user_id=uid,
+            actor_username=uname,
+            ip_address=ip_addr,
+            target_path=path,
+            details=details,
+        )
+
     def admin_required(view):
         @wraps(view)
         def wrapped(*args, **kwargs):
@@ -1181,6 +1291,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 sec_logger.warning(
                     "ADMIN_ACCESS_DENIED user_id=%s ip=%s path=%s", user.id, get_client_ip(), request.path
                 )
+                _log_audit("ADMIN_ACCESS_DENIED", "Non-admin user attempted admin route", actor=user)
                 abort(403)
             return view(*args, **kwargs)
 
@@ -1201,6 +1312,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             get_client_ip(),
             request.path,
         )
+        _log_audit("AUTHZ_DENIED", f"Denied access to project #{project.id}", actor=user)
         abort(403)
 
     def _get_authorized_project_or_404(project_id: int) -> Project:
@@ -1219,6 +1331,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     @application.errorhandler(CSRFError)
     def handle_csrf_error(_err):
         sec_logger.warning("CSRF_FAILED ip=%s path=%s", get_client_ip(), request.path)
+        _log_audit("CSRF_FAILED", "Missing or invalid CSRF token")
         if _is_json_api_request():
             return jsonify({"ok": False, "error_code": "CSRF_FAILED", "message": "Invalid or missing CSRF token."}), 400
         return render_template(
@@ -1284,7 +1397,13 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         if request.method == "POST":
             ip_addr = get_client_ip()
-            allowed, wait_sec = check_endpoint_rate_limit(f"setup-admin:{ip_addr}", max_calls=10, window_seconds=300)
+            allowed, wait_sec = check_endpoint_rate_limit(
+                f"setup-admin:{ip_addr}",
+                max_calls=10,
+                window_seconds=300,
+                db=db,
+                RateLimitBucket=RateLimitBucket,
+            )
             if not allowed:
                 return render_template(
                     "setup_admin.html",
@@ -1324,6 +1443,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 session["user_role"] = admin.role
                 session.permanent = True
                 sec_logger.info("ADMIN_SETUP_COMPLETED admin_id=%s ip=%s", admin.id, ip_addr)
+                _log_audit("ADMIN_SETUP_COMPLETED", "Single Administrator configured and setup locked", actor=admin)
                 flash(f"Administrator account '{admin.username}' configured. One-time setup is now locked.", "success")
                 return redirect(url_for("index"))
             except ValueError as exc:
@@ -1340,7 +1460,13 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         if request.method == "POST":
             ip_addr = get_client_ip()
-            allowed, wait_sec = check_endpoint_rate_limit(f"register:{ip_addr}", max_calls=10, window_seconds=900)
+            allowed, wait_sec = check_endpoint_rate_limit(
+                f"register:{ip_addr}",
+                max_calls=10,
+                window_seconds=900,
+                db=db,
+                RateLimitBucket=RateLimitBucket,
+            )
             if not allowed:
                 flash(f"Too many registration attempts. Retry in {wait_sec} seconds.", "error")
                 return render_template("register.html", form_data=request.form), 429
@@ -1372,6 +1498,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 session["user_role"] = user.role
                 session.permanent = True
                 sec_logger.info("USER_REGISTERED user_id=%s ip=%s", user.id, ip_addr)
+                _log_audit("USER_REGISTERED", f"New user registered: {user.username}", actor=user)
                 flash(f"Account created! Welcome, {user.username}.", "success")
                 return redirect(url_for("index"))
             except ValueError as exc:
@@ -1394,6 +1521,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             allowed, wait_sec = check_login_rate_limit(db, LoginAttempt, username_raw, ip_addr)
             if not allowed:
                 sec_logger.warning("LOGIN_LOCKOUT ip=%s user=%s wait=%ss", ip_addr, username_raw[:40], wait_sec)
+                _log_audit("LOGIN_LOCKOUT", f"Login locked for username={username_raw[:40]} wait={wait_sec}s")
                 flash(
                     f"Too many failed login attempts. Temporarily locked for {max(1, (wait_sec + 59) // 60)} minute(s).",
                     "error",
@@ -1404,6 +1532,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             if user is None or not user.is_active or not verify_password(user.password_hash, password_raw):
                 record_failed_login(db, LoginAttempt, username_raw, ip_addr)
                 sec_logger.warning("LOGIN_FAILED ip=%s user=%s", ip_addr, username_raw[:40])
+                _log_audit("LOGIN_FAILED", f"Failed attempt for username={username_raw[:40]}")
                 flash("Invalid username or password.", "error")
                 return render_template("login.html", form_data={"username": username_raw}), 401
 
@@ -1413,6 +1542,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             session["user_role"] = user.role
             session.permanent = True
             sec_logger.info("LOGIN_SUCCESS user_id=%s role=%s ip=%s", user.id, user.role, ip_addr)
+            _log_audit("LOGIN_SUCCESS", f"Signed in role={user.role}", actor=user)
 
             next_url = request.args.get("next") or request.form.get("next")
             if _is_safe_next_url(next_url):
@@ -1430,13 +1560,64 @@ def create_app(test_config: dict | None = None) -> Flask:
         flash("You have been signed out.", "success")
         return redirect(url_for("login"))
 
+    @application.route("/account/password", methods=["GET", "POST"])
+    @login_required
+    def change_password():
+        user = g.current_user
+        if request.method == "POST":
+            allowed, wait_sec = check_endpoint_rate_limit(
+                f"pw-change:{user.id}",
+                max_calls=10,
+                window_seconds=600,
+                db=db,
+                RateLimitBucket=RateLimitBucket,
+            )
+            if not allowed:
+                flash(f"Too many password change attempts. Wait {wait_sec}s.", "error")
+                return render_template("change_password.html"), 429
+
+            cur_pw = request.form.get("current_password") or ""
+            new_pw = request.form.get("new_password") or ""
+            confirm_pw = request.form.get("confirm_password") or ""
+            try:
+                if not verify_password(user.password_hash, cur_pw):
+                    _log_audit("PASSWORD_CHANGE_FAILED", "Current password verification failed", actor=user)
+                    raise ValueError("Current password is incorrect.")
+                validate_password_strength(new_pw, username=user.username)
+                if new_pw != confirm_pw:
+                    raise ValueError("New password and confirmation do not match.")
+                if new_pw == cur_pw:
+                    raise ValueError("New password must differ from current password.")
+
+                user.password_hash = hash_password(new_pw)
+                db.session.commit()
+                # Regenerate session cookie cleanly after credential change
+                session.clear()
+                session["user_id"] = user.id
+                session["user_role"] = user.role
+                session.permanent = True
+                sec_logger.info("PASSWORD_CHANGED user_id=%s ip=%s", user.id, get_client_ip())
+                _log_audit("PASSWORD_CHANGED", "Password updated cleanly", actor=user)
+                flash("Your password was updated and your session was refreshed.", "success")
+                return redirect(url_for("index"))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+        return render_template("change_password.html")
+
     @application.route("/admin/users")
     @login_required
     @admin_required
     def admin_users():
         users = User.query.order_by(User.id.asc()).all()
         projects = Project.query.order_by(Project.id.desc()).all()
-        return render_template("admin_users.html", users=users, projects=projects)
+        security_events = SecurityEvent.query.order_by(SecurityEvent.id.desc()).limit(50).all()
+        return render_template(
+            "admin_users.html",
+            users=users,
+            projects=projects,
+            security_events=security_events,
+        )
 
     @application.route("/admin/users/<int:user_id>/toggle", methods=["POST"])
     @login_required
@@ -1449,6 +1630,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         target.is_active = not target.is_active
         db.session.commit()
         sec_logger.info("ADMIN_TOGGLE_USER target_id=%s active=%s by=%s", target.id, target.is_active, g.current_user.id)
+        _log_audit("ADMIN_TOGGLE_USER", f"Set user #{target.id} ({target.username}) active={target.is_active}")
         state = "activated" if target.is_active else "deactivated"
         flash(f"User '{target.username}' {state}.", "success")
         return redirect(url_for("admin_users"))
@@ -1469,6 +1651,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             floors=max(1, demo_project.floors),
             boq_grand_total=totals["grand_total"],
         )
+        sec_chart, cat_chart = _build_boq_charts(abstract)
+        res_chart = _build_resources_chart(aggregated)
         return render_template(
             "demo_public.html",
             demo_project=demo_project,
@@ -1477,6 +1661,9 @@ def create_app(test_config: dict | None = None) -> Flask:
             bbs_summary=bbs_summary,
             aggregated=aggregated,
             ml_preview=ml_preview,
+            chart_sections_json=sec_chart,
+            chart_categories_json=cat_chart,
+            chart_resources_json=res_chart,
         )
 
     @application.route("/demo/load", methods=["POST"])
@@ -2053,6 +2240,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             resource_rates=project.resource_rates,
             aggregated=aggregated,
             resource_types=ALLOWED_RESOURCE_TYPES,
+            chart_resources_json=_build_resources_chart(aggregated),
         )
 
     @application.route("/items/<int:item_id>/rate-analysis", methods=["GET", "POST"])
@@ -2915,6 +3103,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 boq_grand_total=totals["grand_total"],
             )
 
+        sens_chart, model_chart = _build_forecast_charts(ml_forecast)
         return render_template(
             "forecast.html",
             project=project,
@@ -2924,6 +3113,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             form_vals=form_vals,
             foundation_types=FOUNDATION_TYPES,
             finish_grades=FINISH_GRADES,
+            chart_sensitivity_json=sens_chart,
+            chart_models_json=model_chart,
         )
 
     # ---------- STEP 4: BAR BENDING SCHEDULE (BBS) & STRUCTURED BOQ / ABSTRACT ----------
@@ -2935,12 +3126,115 @@ def create_app(test_config: dict | None = None) -> Flask:
         totals = project_totals(project)
         abstract = build_abstract_estimate(project, totals)
         bbs_summary = summarize_bbs(project.bbs_rows)
+        sec_chart, cat_chart = _build_boq_charts(abstract)
         return render_template(
             "structured_boq.html",
             project=project,
             totals=totals,
             abstract=abstract,
             bbs_summary=bbs_summary,
+            chart_sections_json=sec_chart,
+            chart_categories_json=cat_chart,
+        )
+
+    @application.route("/projects/<int:project_id>/verification")
+    @login_required
+    def verification_report(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        totals = project_totals(project)
+        abstract = build_abstract_estimate(project, totals)
+        aggregated = aggregate_project_resources(project.items)
+        project_audit = audit_project_consistency(project, totals, abstract, aggregated)
+        g2_checks = run_g2_benchmark_cross_check()
+        return render_template(
+            "verification.html",
+            project=project,
+            totals=totals,
+            project_audit=project_audit,
+            g2_checks=g2_checks,
+        )
+
+    @application.route("/projects/<int:project_id>/verification.pdf")
+    @login_required
+    def export_verification_pdf(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        totals = project_totals(project)
+        abstract = build_abstract_estimate(project, totals)
+        aggregated = aggregate_project_resources(project.items)
+        project_audit = audit_project_consistency(project, totals, abstract, aggregated)
+        g2_checks = run_g2_benchmark_cross_check()
+
+        output = BytesIO()
+        doc = SimpleDocTemplate(
+            output, pagesize=landscape(A4), rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28
+        )
+        styles = getSampleStyleSheet()
+        story = [
+            Paragraph("Verification & Calculation Audit Report (IS 1200 / IS 2502)", styles["Title"]),
+            Paragraph(f"Project: {project.name} ({totals['total_built_up_area']:.2f} m2 built-up)", styles["Heading2"]),
+            Spacer(1, 8),
+            Paragraph("1. Active Project Consistency Audit", styles["Heading3"]),
+        ]
+        audit_rows = [["Audit Check", "Expected", "Observed", "Status"]]
+        for row in project_audit:
+            audit_rows.append(
+                [
+                    Paragraph(row["check"], styles["Normal"]),
+                    Paragraph(row["expected"], styles["Normal"]),
+                    Paragraph(row["actual"], styles["Normal"]),
+                    "PASS" if row["passed"] else "REVIEW",
+                ]
+            )
+        t1 = Table(audit_rows, colWidths=[180, 240, 290, 70], repeatRows=1)
+        t1.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183B56")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("PADDING", (0, 0), (-1, -1), 4),
+                ]
+            )
+        )
+        story.extend([t1, Spacer(1, 14), Paragraph("2. Standard G+2 Benchmark (12m x 10m x 3 = 360 m2): Manual vs Engine", styles["Heading3"])])
+        g2_rows = [["Activity", "Standard", "Manual Formula", "Manual", "Software", "Unit", "Diff", "Status"]]
+        for c in g2_checks:
+            g2_rows.append(
+                [
+                    Paragraph(c["activity"], styles["Normal"]),
+                    c["is_code"],
+                    Paragraph(c["formula"], styles["Normal"]),
+                    f"{c['manual_value']:.4f}",
+                    f"{c['software_value']:.4f}",
+                    c["unit"],
+                    f"{c['diff']:+.4f}",
+                    c["status"],
+                ]
+            )
+        t2 = Table(g2_rows, colWidths=[150, 95, 220, 62, 62, 40, 60, 56], repeatRows=1)
+        t2.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183B56")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                    ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("PADDING", (0, 0), (-1, -1), 4),
+                    ("ALIGN", (3, 1), (6, -1), "RIGHT"),
+                ]
+            )
+        )
+        story.append(t2)
+        doc.build(story)
+        output.seek(0)
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name=f"project_{project.id}_verification_report.pdf",
+            mimetype="application/pdf",
         )
 
     @application.route("/projects/<int:project_id>/bbs", methods=["GET", "POST"])
@@ -3413,7 +3707,13 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def ai_assistant_ask(project_id):
         project = _get_authorized_project_or_404(project_id)
-        allowed, wait_sec = check_endpoint_rate_limit(f"ai-ask:{g.current_user.id}", max_calls=20, window_seconds=60)
+        allowed, wait_sec = check_endpoint_rate_limit(
+            f"ai-ask:{g.current_user.id}",
+            max_calls=20,
+            window_seconds=60,
+            db=db,
+            RateLimitBucket=RateLimitBucket,
+        )
         if not allowed:
             return jsonify({"ok": False, "error_code": "RATE_LIMITED", "message": f"Too many AI queries. Wait {wait_sec}s."}), 429
         data = request.get_json(silent=True) or request.form
@@ -3478,7 +3778,13 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def ai_assistant_extract(project_id):
         project = _get_authorized_project_or_404(project_id)
-        allowed, wait_sec = check_endpoint_rate_limit(f"ai-ext:{g.current_user.id}", max_calls=20, window_seconds=60)
+        allowed, wait_sec = check_endpoint_rate_limit(
+            f"ai-ext:{g.current_user.id}",
+            max_calls=20,
+            window_seconds=60,
+            db=db,
+            RateLimitBucket=RateLimitBucket,
+        )
         if not allowed:
             return jsonify({"ok": False, "error_code": "RATE_LIMITED", "message": f"Too many extraction requests. Wait {wait_sec}s."}), 429
         data = request.get_json(silent=True) or request.form

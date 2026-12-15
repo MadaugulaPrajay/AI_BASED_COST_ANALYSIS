@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Verification & Rounding Audit · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">VIVA &amp; QUALITY ASSURANCE · HAND VS. ENGINE CROSS-CHECK</p>
+    <h1>{{ project.name }} — Verification Report</h1>
+    <p class="muted">Reconciles your active project's BOQ arithmetic and compares standard G+2 (12 m × 10 m × 3 floors = 360 m²) hand calculations directly against the Python engines.</p>
+  </div>
+  <div class="actions">
+    <a class="button primary" href="{{ url_for('export_verification_pdf', project_id=project.id) }}">Download Verification PDF</a>
+    <a class="button" href="{{ url_for('structured_boq', project_id=project.id) }}">Abstract &amp; Charts →</a>
+  </div>
+</div>
+
+<section class="panel">
+  <h2>1. Live Project Arithmetic &amp; Completeness Audit</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Audit Check</th><th>Expected Standard</th><th>Observed Result</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for row in project_audit %}
+        <tr>
+          <td><strong>{{ row.check }}</strong></td>
+          <td>{{ row.expected }}</td>
+          <td>{{ row.actual }}</td>
+          <td><span class="badge {{ 'add' if row.passed else 'provisional' }}">{{ 'PASS' if row.passed else 'REVIEW' }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>2. Independent G+2 Benchmark Verification (12 m × 10 m × 3 floors = 360 m²)</h2>
+  <p class="muted small">Demonstrates IS 1200 / IS 2502 rules, opening deductions, and 4-decimal rounding conventions before deployment or viva presentation.</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Activity</th>
+          <th>Standard</th>
+          <th>Hand Formula</th>
+          <th class="num">Manual Calc</th>
+          <th class="num">Software Calc</th>
+          <th>Unit</th>
+          <th class="num">Diff</th>
+          <th>Status</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in g2_checks %}
+        <tr>
+          <td><strong>{{ c.activity }}</strong></td>
+          <td><span class="badge">{{ c.is_code }}</span></td>
+          <td><code>{{ c.formula }}</code></td>
+          <td class="num">{{ "%.4f"|format(c.manual_value) }}</td>
+          <td class="num"><strong>{{ "%.4f"|format(c.software_value) }}</strong></td>
+          <td>{{ c.unit }}</td>
+          <td class="num">{{ "%+.4f"|format(c.diff) }}</td>
+          <td><span class="badge {{ 'add' if c.status == 'MATCH' else 'deduct' }}">{{ c.status }}</span></td>
+          <td class="small muted">{{ c.notes }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

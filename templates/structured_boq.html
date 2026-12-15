@@ -38,6 +38,19 @@
   </div>
 </div>
 
+{% if abstract.sections %}
+<div class="two-col" style="margin-bottom:18px">
+  <section class="panel">
+    <h2>Work-section cost split</h2>
+    <div data-chart='{{ chart_sections_json }}'></div>
+  </section>
+  <section class="panel">
+    <h2>Top cost categories</h2>
+    <div data-chart='{{ chart_categories_json }}'></div>
+  </section>
+</div>
+{% endif %}
+
 {% if abstract.category_rows %}
 <section class="panel">
   <h2>Category-wise abstract of cost</h2>

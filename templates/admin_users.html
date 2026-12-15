@@ -67,4 +67,32 @@
   <p class="muted">No projects exist yet.</p>
   {% endif %}
 </section>
+
+<section class="panel">
+  <h2>Recent Security Audit Log ({{ security_events|length }})</h2>
+  <p class="muted small">Latest 50 authentication, authorization, CSRF, and admin governance events (passwords &amp; API keys redacted).</p>
+  {% if security_events %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Time (UTC)</th><th>Event</th><th>Actor</th><th>IP</th><th>Path</th><th>Details</th></tr>
+      </thead>
+      <tbody>
+        {% for ev in security_events %}
+        <tr>
+          <td class="small">{{ ev.created_at.strftime('%Y-%m-%d %H:%M:%S') if ev.created_at else '' }}</td>
+          <td><span class="badge {{ 'deduct' if 'FAIL' in ev.event_type or 'DENIED' in ev.event_type or 'LOCKOUT' in ev.event_type else '' }}">{{ ev.event_type }}</span></td>
+          <td>{{ ev.actor_username or '—' }}</td>
+          <td class="small">{{ ev.ip_address }}</td>
+          <td class="small"><code>{{ ev.target_path }}</code></td>
+          <td class="small muted">{{ ev.details }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="muted">No security events logged yet.</p>
+  {% endif %}
+</section>
 {% endblock %}

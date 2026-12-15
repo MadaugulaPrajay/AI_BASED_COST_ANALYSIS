@@ -18,6 +18,7 @@
     <a class="button" href="{{ url_for('project_dxf', project_id=project.id) }}">DXF CAD Import →</a>
     <a class="button" href="{{ url_for('project_resources', project_id=project.id) }}">Rate Analysis &amp; Resources →</a>
     <a class="button" href="{{ url_for('forecast', project_id=project.id) }}">ML Cost Forecast →</a>
+    <a class="button" href="{{ url_for('verification_report', project_id=project.id) }}">Verification Audit →</a>
     <a class="button primary" href="{{ url_for('ai_assistant', project_id=project.id) }}">Chat with AI →</a>
     <a class="button" href="{{ url_for('edit_project', project_id=project.id) }}">Edit project</a>
     <a class="button" href="{{ url_for('export_excel', project_id=project.id) }}">Excel report</a>
