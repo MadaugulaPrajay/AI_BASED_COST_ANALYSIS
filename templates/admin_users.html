@@ -8,6 +8,13 @@
 
 <section class="panel">
   <h2>Registered Accounts ({{ users|length }})</h2>
+  {% if issued_reset %}
+  <div class="ai-warning" style="margin:12px 0">
+    <strong>Single-Use Reset Link for '{{ issued_reset.username }}' (Expires {{ issued_reset.expires_utc }} — Shown Once Only):</strong>
+    <p class="small" style="margin:6px 0">Share this secure time-limited URL directly with the user. Only its SHA-256 hash is stored on the server:</p>
+    <input type="text" readonly value="{{ issued_reset.reset_url }}" style="font-family:monospace;font-size:12px">
+  </div>
+  {% endif %}
   <div class="table-wrap">
     <table>
       <thead>
@@ -24,12 +31,20 @@
           <td class="num">{{ u.projects|length }}</td>
           <td>
             {% if u.role == 'admin' %}
-              <span class="small muted">Primary Admin (locked)</span>
+              <span class="small muted">Primary Admin (use recovery codes / host CLI)</span>
             {% else %}
-              <form method="post" action="{{ url_for('admin_toggle_user', user_id=u.id) }}" class="inline-form">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <button class="button" type="submit">{{ 'Disable' if u.is_active else 'Enable' }}</button>
-              </form>
+              <div class="actions">
+                <form method="post" action="{{ url_for('admin_toggle_user', user_id=u.id) }}" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="button" type="submit">{{ 'Disable' if u.is_active else 'Enable' }}</button>
+                </form>
+                {% if u.is_active %}
+                <form method="post" action="{{ url_for('admin_issue_reset_token', user_id=u.id) }}" class="inline-form" data-confirm="Generate a 15-minute single-use password reset link for {{ u.username|e }}?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="button primary" type="submit">Issue 15-Min Reset Link</button>
+                </form>
+                {% endif %}
+              </div>
             {% endif %}
           </td>
         </tr>

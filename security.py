@@ -10,11 +10,14 @@ Covers:
 
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+import hashlib
 import logging
 import os
 from pathlib import Path
 import re
 import secrets
+import smtplib
 from threading import Lock
 import time
 
@@ -34,6 +37,9 @@ MAX_LOGIN_USER_FAILURES = 5
 MAX_LOGIN_IP_FAILURES = 15
 LOGIN_WINDOW_SECONDS = 900  # 15 minutes
 LOGIN_LOCKOUT_SECONDS = 900  # 15 minutes
+RESET_TOKEN_TTL_SECONDS = 900  # 15 minutes
+RECOVERY_CODE_COUNT = 6
+_RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,40}$")
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
@@ -80,7 +86,11 @@ def _redact_string(text: str) -> str:
     if secret_key and len(secret_key) >= 8 and secret_key in msg:
         msg = msg.replace(secret_key, "[REDACTED_SECRET]")
     msg = re.sub(r"AIza[0-9A-Za-z_-]{15,}", "[REDACTED_API_KEY]", msg)
-    msg = re.sub(r"(?i)(password|passwd|secret_key|api_key|token)\s*=\s*([^\s,;]+)", r"\1=[REDACTED]", msg)
+    msg = re.sub(
+        r"(?i)(password|passwd|secret_key|api_key|token|recovery_code|reset_token)\s*=\s*([^\s,;]+)",
+        r"\1=[REDACTED]",
+        msg,
+    )
     return msg
 
 
@@ -150,6 +160,78 @@ def verify_password(password_hash: str, password: str) -> bool:
     if not password_hash or not password:
         return False
     return check_password_hash(password_hash, password)
+
+
+def normalize_recovery_code(raw: str) -> str:
+    """Normalize human-entered recovery codes (ignore hyphens/spaces, uppercase)."""
+    return re.sub(r"[^A-Z0-9]", "", (raw or "").strip().upper())
+
+
+def generate_recovery_codes(count: int = RECOVERY_CODE_COUNT) -> list[str]:
+    """Generate single-use high-entropy recovery codes formatted XXXX-XXXX-XXXX."""
+    codes = []
+    for _ in range(count):
+        raw = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(12))
+        codes.append(f"{raw[:4]}-{raw[4:8]}-{raw[8:]}")
+    return codes
+
+
+def hash_recovery_code(raw_code: str) -> str:
+    normalized = normalize_recovery_code(raw_code)
+    return generate_password_hash(normalized, method="pbkdf2:sha256", salt_length=16)
+
+
+def verify_recovery_code(code_hash: str, raw_code: str) -> bool:
+    normalized = normalize_recovery_code(raw_code)
+    if not code_hash or len(normalized) < 8:
+        return False
+    return check_password_hash(code_hash, normalized)
+
+
+def hash_reset_token(raw_token: str) -> str:
+    """Hash high-entropy URL-safe reset tokens via SHA-256 before SQLite storage."""
+    return hashlib.sha256((raw_token or "").strip().encode("utf-8")).hexdigest()
+
+
+def generate_reset_token() -> tuple[str, str]:
+    """Return (raw_url_safe_token, sha256_token_hash)."""
+    raw = secrets.token_urlsafe(32)
+    return raw, hash_reset_token(raw)
+
+
+def is_smtp_configured() -> bool:
+    return bool((os.environ.get("SMTP_HOST") or "").strip())
+
+
+def send_password_reset_email(to_email: str, username: str, reset_url: str) -> bool:
+    """Send a 15-minute reset link when SMTP_* environment variables are configured."""
+    host = (os.environ.get("SMTP_HOST") or "").strip()
+    if not host:
+        return False
+    port = int((os.environ.get("SMTP_PORT") or "587").strip() or "587")
+    smtp_user = (os.environ.get("SMTP_USER") or "").strip()
+    smtp_pass = os.environ.get("SMTP_PASSWORD") or ""
+    from_addr = (os.environ.get("SMTP_FROM") or smtp_user or "no-reply@buildcost.local").strip()
+    use_tls = (os.environ.get("SMTP_USE_TLS") or "1").strip().lower() not in ("0", "false", "no")
+
+    msg = EmailMessage()
+    msg["Subject"] = "BuildCost Password Reset (Valid 15 Minutes)"
+    msg["From"] = from_addr
+    msg["To"] = to_email
+    msg.set_content(
+        f"Hello {username},\n\n"
+        "A password reset was requested for your BuildCost Construction Estimation account.\n"
+        "Open this single-use link within 15 minutes to set a new password:\n"
+        f"{reset_url}\n\n"
+        "If you did not request this reset, you can safely ignore this message.\n"
+    )
+    with smtplib.SMTP(host, port, timeout=10) as client:
+        if use_tls:
+            client.starttls()
+        if smtp_user:
+            client.login(smtp_user, smtp_pass)
+        client.send_message(msg)
+    return True
 
 
 def get_client_ip() -> str:

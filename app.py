@@ -7,11 +7,14 @@ from pathlib import Path
 import uuid
 from zipfile import BadZipFile
 
+import click
+
 from flask import (
     Flask,
     abort,
     flash,
     g,
+    has_request_context,
     jsonify,
     redirect,
     render_template,
@@ -113,18 +116,25 @@ from verification_engine import (
     run_g2_benchmark_cross_check,
 )
 from security import (
+    RESET_TOKEN_TTL_SECONDS,
     apply_security_headers,
     check_endpoint_rate_limit,
     check_login_rate_limit,
     clear_login_failures,
     configure_security_logging,
+    generate_recovery_codes,
+    generate_reset_token,
     get_client_ip,
     hash_password,
+    hash_recovery_code,
+    hash_reset_token,
+    is_smtp_configured,
     record_failed_login,
     record_security_event,
     reset_endpoint_rate_limits,
     resolve_secret_key,
     sanitize_excel_cell,
+    send_password_reset_email,
     validate_drawing_upload,
     validate_dxf_upload,
     validate_email,
@@ -132,6 +142,7 @@ from security import (
     validate_username,
     validate_xlsx_upload,
     verify_password,
+    verify_recovery_code,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -519,6 +530,34 @@ class DrawingPlanItem(db.Model):
     unit = db.Column(db.String(20), default="m3", nullable=False)
     status = db.Column(db.String(20), default="pending", nullable=False)
     linked_item_id = db.Column(db.Integer, nullable=True)
+
+
+class UserRecoveryCode(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    code_hash = db.Column(db.String(255), nullable=False)
+    used_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    user = db.relationship(
+        "User",
+        backref=db.backref("recovery_codes", lazy=True, cascade="all, delete-orphan"),
+    )
+
+
+class PasswordResetToken(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    token_hash = db.Column(db.String(64), unique=True, nullable=False, index=True)
+    issued_by_user_id = db.Column(db.Integer, nullable=True)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    used_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    user = db.relationship(
+        "User",
+        backref=db.backref("reset_tokens", lazy=True, cascade="all, delete-orphan"),
+    )
 
 
 def allowed_file(filename: str) -> bool:
@@ -1329,8 +1368,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         user_obj = actor if actor is not None else getattr(g, "current_user", None)
         uid = getattr(user_obj, "id", None)
         uname = getattr(user_obj, "username", "") or ""
-        ip_addr = get_client_ip()
-        path = (request.path or "")[:180]
+        ip_addr = get_client_ip() if has_request_context() else "cli-host"
+        path = (request.path or "")[:180] if has_request_context() else "cli"
         record_security_event(
             db,
             SecurityEvent,
@@ -1626,6 +1665,9 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def change_password():
         user = g.current_user
+        unused_codes = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).count()
+        generated_codes = session.pop("_new_recovery_codes", None)
+
         if request.method == "POST":
             allowed, wait_sec = check_endpoint_rate_limit(
                 f"pw-change:{user.id}",
@@ -1636,7 +1678,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             )
             if not allowed:
                 flash(f"Too many password change attempts. Wait {wait_sec}s.", "error")
-                return render_template("change_password.html"), 429
+                return render_template(
+                    "change_password.html",
+                    unused_codes=unused_codes,
+                    generated_codes=generated_codes,
+                ), 429
 
             cur_pw = request.form.get("current_password") or ""
             new_pw = request.form.get("new_password") or ""
@@ -1652,6 +1698,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                     raise ValueError("New password must differ from current password.")
 
                 user.password_hash = hash_password(new_pw)
+                now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+                PasswordResetToken.query.filter_by(user_id=user.id, used_at=None).update({"used_at": now_naive})
                 db.session.commit()
                 # Regenerate session cookie cleanly after credential change
                 session.clear()
@@ -1665,7 +1713,214 @@ def create_app(test_config: dict | None = None) -> Flask:
             except ValueError as exc:
                 db.session.rollback()
                 flash(str(exc), "error")
-        return render_template("change_password.html")
+        return render_template(
+            "change_password.html",
+            unused_codes=unused_codes,
+            generated_codes=generated_codes,
+        )
+
+    def _find_user_by_identifier(identifier: str) -> User | None:
+        cleaned = (identifier or "").strip()
+        if not cleaned:
+            return None
+        lowered = cleaned.lower()
+        return User.query.filter(
+            (db.func.lower(User.username) == lowered) | (db.func.lower(User.email) == lowered)
+        ).first()
+
+    def _clear_all_user_lockouts(user: User) -> None:
+        uname = user.username.lower()
+        uemail = (user.email or "").lower()
+        LoginAttempt.query.filter(
+            (LoginAttempt.key.like(f"user:{uname}:%"))
+            | (LoginAttempt.key.like(f"user:recover:{uname}:%"))
+            | (LoginAttempt.key.like(f"user:recover:{uemail}:%"))
+        ).delete(synchronize_session=False)
+
+    def _apply_password_reset(user: User, new_password: str) -> None:
+        validate_password_strength(new_password, username=user.username)
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        user.password_hash = hash_password(new_password)
+        PasswordResetToken.query.filter_by(user_id=user.id, used_at=None).update({"used_at": now_naive})
+        _clear_all_user_lockouts(user)
+
+    @application.route("/account/recovery-codes", methods=["POST"])
+    @login_required
+    def generate_account_recovery_codes():
+        user = g.current_user
+        allowed, wait_sec = check_endpoint_rate_limit(
+            f"rec-codes:{user.id}",
+            max_calls=8,
+            window_seconds=600,
+            db=db,
+            RateLimitBucket=RateLimitBucket,
+        )
+        if not allowed:
+            flash(f"Too many recovery-code requests. Wait {wait_sec}s.", "error")
+            return redirect(url_for("change_password"))
+
+        cur_pw = request.form.get("current_password") or ""
+        if not verify_password(user.password_hash, cur_pw):
+            _log_audit("RECOVERY_CODES_DENIED", "Current password check failed before code minting", actor=user)
+            flash("Enter your current password to generate new emergency recovery codes.", "error")
+            return redirect(url_for("change_password"))
+
+        UserRecoveryCode.query.filter_by(user_id=user.id).delete()
+        raw_codes = generate_recovery_codes()
+        for raw_code in raw_codes:
+            db.session.add(UserRecoveryCode(user_id=user.id, code_hash=hash_recovery_code(raw_code)))
+        db.session.commit()
+
+        session["_new_recovery_codes"] = raw_codes
+        sec_logger.info("RECOVERY_CODES_GENERATED user_id=%s ip=%s", user.id, get_client_ip())
+        _log_audit("RECOVERY_CODES_GENERATED", f"Generated {len(raw_codes)} single-use hashed recovery codes", actor=user)
+        flash("Generated 6 single-use recovery codes. Save or print them now — they will only be displayed once.", "success")
+        return redirect(url_for("change_password"))
+
+    @application.route("/forgot-password", methods=["GET", "POST"])
+    def forgot_password():
+        if getattr(g, "current_user", None) is not None:
+            return redirect(url_for("change_password"))
+
+        smtp_enabled = is_smtp_configured()
+        if request.method == "POST":
+            mode = (request.form.get("mode") or "recovery_code").strip()
+            identifier = (request.form.get("identifier") or "").strip()
+            ip_addr = get_client_ip()
+            rate_allowed, rate_wait = check_endpoint_rate_limit(
+                f"forgot-pw:{ip_addr}",
+                max_calls=12,
+                window_seconds=900,
+                db=db,
+                RateLimitBucket=RateLimitBucket,
+            )
+            lock_allowed, lock_wait = check_login_rate_limit(
+                db, LoginAttempt, f"recover:{identifier.lower()}", ip_addr
+            )
+            if not rate_allowed or not lock_allowed:
+                wait_s = max(rate_wait, lock_wait)
+                sec_logger.warning("PASSWORD_RESET_THROTTLED ip=%s user=%s", ip_addr, identifier[:40])
+                _log_audit("PASSWORD_RESET_LOCKOUT", f"Recovery throttled for identifier={identifier[:40]}")
+                flash(
+                    f"Too many recovery attempts. Try again in {max(1, (wait_s + 59) // 60)} minute(s).",
+                    "error",
+                )
+                return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 429
+
+            if mode == "email":
+                user = _find_user_by_identifier(identifier)
+                if smtp_enabled and user is not None and user.is_active and user.email:
+                    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+                    PasswordResetToken.query.filter_by(user_id=user.id, used_at=None).update({"used_at": now_naive})
+                    raw_token, token_hash = generate_reset_token()
+                    db.session.add(
+                        PasswordResetToken(
+                            user_id=user.id,
+                            token_hash=token_hash,
+                            issued_by_user_id=None,
+                            expires_at=now_naive + timedelta(seconds=RESET_TOKEN_TTL_SECONDS),
+                        )
+                    )
+                    db.session.commit()
+                    reset_url = url_for("reset_password_token", token=raw_token, _external=True)
+                    try:
+                        send_password_reset_email(user.email, user.username, reset_url)
+                        _log_audit("PASSWORD_RESET_EMAIL_SENT", f"Reset link dispatched for user #{user.id}", actor=user)
+                    except Exception:
+                        sec_logger.warning("PASSWORD_RESET_EMAIL_ERROR user_id=%s", user.id)
+                flash(
+                    "If an active account matching that email exists and SMTP mail is enabled, a 15-minute reset link has been sent.",
+                    "success",
+                )
+                return redirect(url_for("login"))
+
+            # Default offline + cloud-safe verification via hashed one-time recovery backup code
+            raw_code = request.form.get("recovery_code") or ""
+            new_pw = request.form.get("new_password") or ""
+            confirm_pw = request.form.get("confirm_password") or ""
+
+            user = _find_user_by_identifier(identifier)
+            matched_code = None
+            if user is not None and user.is_active:
+                unused = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).all()
+                for candidate in unused:
+                    if verify_recovery_code(candidate.code_hash, raw_code):
+                        matched_code = candidate
+                        break
+
+            if matched_code is None:
+                record_failed_login(db, LoginAttempt, f"recover:{identifier.lower()}", ip_addr)
+                sec_logger.warning("PASSWORD_RESET_FAILED ip=%s user=%s", ip_addr, identifier[:40])
+                _log_audit("PASSWORD_RESET_FAILED", f"Failed recovery verification for identifier={identifier[:40]}")
+                flash("Invalid username/email or recovery code.", "error")
+                return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 401
+
+            try:
+                if new_pw != confirm_pw:
+                    raise ValueError("New password and confirmation do not match.")
+                now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+                _apply_password_reset(user, new_pw)
+                matched_code.used_at = now_naive
+                db.session.commit()
+                sec_logger.info("PASSWORD_RESET_RECOVERY_CODE user_id=%s ip=%s", user.id, ip_addr)
+                _log_audit("PASSWORD_RESET_RECOVERY_CODE", "Password reset verified with single-use recovery code", actor=user)
+                flash("Identity verified with recovery code and password updated. Please sign in.", "success")
+                return redirect(url_for("login"))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+                return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 400
+
+        return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=None)
+
+    @application.route("/reset-password/<token>", methods=["GET", "POST"])
+    def reset_password_token(token):
+        ip_addr = get_client_ip()
+        allowed, wait_sec = check_endpoint_rate_limit(
+            f"reset-tok:{ip_addr}",
+            max_calls=12,
+            window_seconds=900,
+            db=db,
+            RateLimitBucket=RateLimitBucket,
+        )
+        if not allowed:
+            flash(f"Too many password reset attempts. Retry in {wait_sec} seconds.", "error")
+            return render_template("reset_password.html", token_valid=False, username=""), 429
+
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        token_rec = PasswordResetToken.query.filter_by(token_hash=hash_reset_token(token)).first()
+        user = token_rec.user if token_rec is not None else None
+        is_valid = bool(
+            token_rec is not None
+            and token_rec.used_at is None
+            and token_rec.expires_at > now_naive
+            and user is not None
+            and user.is_active
+        )
+        if not is_valid:
+            _log_audit("PASSWORD_RESET_FAILED", "Invalid or expired reset link visited")
+            return render_template("reset_password.html", token_valid=False, username=""), 400
+
+        if request.method == "POST":
+            new_pw = request.form.get("new_password") or ""
+            confirm_pw = request.form.get("confirm_password") or ""
+            try:
+                if new_pw != confirm_pw:
+                    raise ValueError("New password and confirmation do not match.")
+                _apply_password_reset(user, new_pw)
+                token_rec.used_at = now_naive
+                db.session.commit()
+                session.clear()
+                sec_logger.info("PASSWORD_RESET_TOKEN_USED user_id=%s ip=%s", user.id, ip_addr)
+                _log_audit("PASSWORD_RESET_TOKEN_USED", "Password reset completed via single-use token", actor=user)
+                flash("Your password has been reset. Please sign in with your new password.", "success")
+                return redirect(url_for("login"))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+                return render_template("reset_password.html", token_valid=True, username=user.username), 400
+
+        return render_template("reset_password.html", token_valid=True, username=user.username)
 
     @application.route("/admin/users")
     @login_required
@@ -1674,12 +1929,51 @@ def create_app(test_config: dict | None = None) -> Flask:
         users = User.query.order_by(User.id.asc()).all()
         projects = Project.query.order_by(Project.id.desc()).all()
         security_events = SecurityEvent.query.order_by(SecurityEvent.id.desc()).limit(50).all()
+        issued_reset = session.pop("_admin_issued_reset", None)
         return render_template(
             "admin_users.html",
             users=users,
             projects=projects,
             security_events=security_events,
+            issued_reset=issued_reset,
         )
+
+    @application.route("/admin/users/<int:user_id>/reset-token", methods=["POST"])
+    @login_required
+    @admin_required
+    def admin_issue_reset_token(user_id):
+        target = db.get_or_404(User, user_id)
+        if target.role == "admin":
+            flash("Cannot issue a web reset link for the Single Administrator account; use saved recovery codes or CLI recovery.", "error")
+            abort(403)
+        if not target.is_active:
+            flash(f"User '{target.username}' is disabled. Enable the account before issuing a reset link.", "error")
+            return redirect(url_for("admin_users"))
+
+        now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+        PasswordResetToken.query.filter_by(user_id=target.id, used_at=None).update({"used_at": now_naive})
+        raw_token, token_hash = generate_reset_token()
+        expires_at = now_naive + timedelta(seconds=RESET_TOKEN_TTL_SECONDS)
+        db.session.add(
+            PasswordResetToken(
+                user_id=target.id,
+                token_hash=token_hash,
+                issued_by_user_id=g.current_user.id,
+                expires_at=expires_at,
+            )
+        )
+        db.session.commit()
+
+        reset_url = url_for("reset_password_token", token=raw_token, _external=True)
+        session["_admin_issued_reset"] = {
+            "username": target.username,
+            "reset_url": reset_url,
+            "expires_utc": expires_at.strftime("%Y-%m-%d %H:%M UTC"),
+        }
+        sec_logger.info("ADMIN_RESET_TOKEN_ISSUED target_id=%s by=%s", target.id, g.current_user.id)
+        _log_audit("ADMIN_RESET_TOKEN_ISSUED", f"Issued 15-min reset link for user #{target.id} ({target.username})")
+        flash(f"Single-use 15-minute reset link generated for '{target.username}'. Copy and share it securely now.", "success")
+        return redirect(url_for("admin_users"))
 
     @application.route("/admin/users/<int:user_id>/toggle", methods=["POST"])
     @login_required
@@ -1756,7 +2050,14 @@ def create_app(test_config: dict | None = None) -> Flask:
         project_cards = [
             {"project": project, "totals": project_totals(project)} for project in projects
         ]
-        return render_template("index.html", project_cards=project_cards, demo_project=None, demo_totals=None)
+        unused_recovery_codes = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).count()
+        return render_template(
+            "index.html",
+            project_cards=project_cards,
+            demo_project=None,
+            demo_totals=None,
+            unused_recovery_codes=unused_recovery_codes,
+        )
 
     @application.route("/assistant")
     @login_required
@@ -4450,6 +4751,23 @@ def create_app(test_config: dict | None = None) -> Flask:
         db.session.commit()
         flash("Assistant chat history cleared from view.", "success")
         return redirect(url_for("ai_assistant", project_id=project.id))
+
+    @application.cli.command("reset-password")
+    @click.argument("username")
+    @click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True)
+    def cli_reset_password(username, password):
+        """Emergency host-side password reset for Admin or user accounts."""
+        user = User.query.filter(db.func.lower(User.username) == username.strip().lower()).first()
+        if user is None:
+            raise click.ClickException(f"User '{username}' was not found.")
+        try:
+            _apply_password_reset(user, password)
+            db.session.commit()
+            _log_audit("CLI_PASSWORD_RESET", f"Host CLI password reset for user #{user.id}", actor=user)
+            click.echo(f"Password updated cleanly for '{user.username}' (role={user.role}) and lockouts cleared.")
+        except ValueError as exc:
+            db.session.rollback()
+            raise click.ClickException(str(exc))
 
     return application
 
