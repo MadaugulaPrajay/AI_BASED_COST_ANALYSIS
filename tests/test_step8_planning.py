@@ -383,3 +383,72 @@ def test_planning_image_upload_via_mocked_vision_and_idor_guard(planning_app):
     assert other_client.get(f"/projects/{pid}/planning.pdf").status_code == 403
     assert other_client.post(f"/planning-batches/{bid}/approve", data={}).status_code == 403
     assert other_client.post(f"/planning-batches/{bid}/reject", data={}).status_code == 403
+
+
+def test_gemini_vision_timeout_and_503_fall_back_to_flash_lite():
+    """Verify timeout / 503 on overloaded primary model cleanly falls back to fast Vision models."""
+    from google.genai import errors as genai_errors
+
+    payload = {
+        "summary": "Fallback plan read",
+        "building_footprint_area_m2": 90.0,
+        "floors_detected": 1,
+        "rooms_detected": ["Hall"],
+        "drawing_scale_note": "1:100",
+        "proposed_items": [
+            {
+                "activity_key": "rcc_slabs",
+                "boq_description": "Slab",
+                "method_value": "",
+                "fields": [
+                    {"name": "nos", "value": 1},
+                    {"name": "length", "value": 10.0},
+                    {"name": "breadth", "value": 9.0},
+                    {"name": "thickness", "value": 0.125},
+                ],
+                "openings": [],
+                "missing_inputs": [],
+                "assumptions": [],
+                "reasoning": "ok",
+            }
+        ],
+        "overall_missing_information": [],
+        "overall_assumptions": [],
+        "reasoning": "ok",
+    }
+
+    class _Resp:
+        text = json.dumps(payload)
+
+    attempted = []
+
+    class _FallbackModels:
+        def generate_content(self, **kw):
+            m = kw.get("model")
+            attempted.append(m)
+            if m == "gemini-4-hydrogen":
+                raise genai_errors.ServerError(503, {"error": {"message": "High demand"}}, None)
+            if m == "gemini-3.7-flash":
+                raise TimeoutError("The read operation timed out")
+            return _Resp()
+
+    class _Client:
+        models = _FallbackModels()
+
+    cfg = GeminiConfig(
+        api_key="test-key-vision-fb",
+        model="gemini-4-hydrogen",
+        fallback_model="gemini-3.7-flash",
+        daily_limit=50,
+        max_output_tokens=4096,
+    )
+    res = extract_drawing_for_planning(
+        b"\x89PNG\r\n\x1a\nfake",
+        mime_type="image/png",
+        filename="plan.png",
+        config=cfg,
+        client_factory=lambda _k: _Client(),
+    )
+    assert res["ok"] is True
+    assert res["model"] == "gemini-3.5-flash-lite"
+    assert attempted == ["gemini-4-hydrogen", "gemini-3.7-flash", "gemini-3.5-flash-lite"]

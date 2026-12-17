@@ -326,7 +326,7 @@ def load_gemini_config(env_path: Optional[Path] = None, override_env: bool = Tru
 
 def create_gemini_client(api_key: str) -> genai.Client:
     """Create a Google Gen AI SDK client for the supplied API key."""
-    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
+    return genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=15000))
 
 
 def _map_api_error(exc: Exception, cfg: GeminiConfig) -> dict:
@@ -432,9 +432,9 @@ def _build_gemini_tools() -> types.Tool:
 
 
 def _generate_with_resilience(client, cfg: GeminiConfig, contents: Any, gen_config: types.GenerateContentConfig) -> tuple[Any, str]:
-    """Call generate_content with transient 503/504 retry and configured fallback models."""
+    """Call generate_content with transient 503/504 & timeout retry across healthy fallback models."""
     candidates = [cfg.model]
-    for alt in (cfg.fallback_model, "gemini-3.7-flash", "gemini-3.5-flash-lite"):
+    for alt in (cfg.fallback_model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"):
         if alt and alt not in candidates:
             candidates.append(alt)
 
@@ -450,6 +450,17 @@ def _generate_with_resilience(client, cfg: GeminiConfig, contents: Any, gen_conf
         except genai_errors.APIError as exc:
             last_exc = exc
             if getattr(exc, "code", None) in (503, 504) and idx + 1 < len(candidates):
+                time.sleep(0.15)
+                continue
+            raise
+        except Exception as exc:
+            last_exc = exc
+            is_timeout = (
+                isinstance(exc, TimeoutError)
+                or "timeout" in type(exc).__name__.lower()
+                or "timed out" in str(exc).lower()
+            )
+            if is_timeout and idx + 1 < len(candidates):
                 time.sleep(0.15)
                 continue
             raise
