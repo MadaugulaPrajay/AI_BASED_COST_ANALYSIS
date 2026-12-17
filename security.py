@@ -199,12 +199,23 @@ def generate_reset_token() -> tuple[str, str]:
     return raw, hash_reset_token(raw)
 
 
+def generate_email_otp() -> str:
+    """Generate a CSPRNG 6-digit numeric one-time email recovery code."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def hash_email_otp(user_id: int, raw_otp: str) -> str:
+    """Bind and hash a 6-digit email OTP with SHA-256 to a specific user ID."""
+    cleaned = normalize_recovery_code(raw_otp)
+    return hashlib.sha256(f"otp:{int(user_id)}:{cleaned}".encode("utf-8")).hexdigest()
+
+
 def is_smtp_configured() -> bool:
     return bool((os.environ.get("SMTP_HOST") or "").strip())
 
 
-def send_password_reset_email(to_email: str, username: str, reset_url: str) -> bool:
-    """Send a 15-minute reset link when SMTP_* environment variables are configured."""
+def send_password_reset_email(to_email: str, username: str, reset_url: str, otp_code: str | None = None) -> bool:
+    """Send a 6-digit recovery code and 15-minute reset link when SMTP_* env vars are configured."""
     host = (os.environ.get("SMTP_HOST") or "").strip()
     if not host:
         return False
@@ -214,16 +225,23 @@ def send_password_reset_email(to_email: str, username: str, reset_url: str) -> b
     from_addr = (os.environ.get("SMTP_FROM") or smtp_user or "no-reply@buildcost.local").strip()
     use_tls = (os.environ.get("SMTP_USE_TLS") or "1").strip().lower() not in ("0", "false", "no")
 
+    otp_block = (
+        f"One-time 6-digit recovery code (valid 15 minutes): {otp_code}\n\n"
+        if otp_code
+        else ""
+    )
+
     msg = EmailMessage()
-    msg["Subject"] = "BuildCost Password Reset (Valid 15 Minutes)"
+    msg["Subject"] = "BuildCost Password Recovery Code & Reset Link (Valid 15 Minutes)"
     msg["From"] = from_addr
     msg["To"] = to_email
     msg.set_content(
         f"Hello {username},\n\n"
-        "A password reset was requested for your BuildCost Construction Estimation account.\n"
-        "Open this single-use link within 15 minutes to set a new password:\n"
+        "A password recovery request was submitted for your BuildCost Construction Estimation account.\n\n"
+        f"{otp_block}"
+        "Or open this single-use reset link within 15 minutes to set a new password:\n"
         f"{reset_url}\n\n"
-        "If you did not request this reset, you can safely ignore this message.\n"
+        "If you did not request this recovery, you can safely ignore this message.\n"
     )
     with smtplib.SMTP(host, port, timeout=10) as client:
         if use_tls:

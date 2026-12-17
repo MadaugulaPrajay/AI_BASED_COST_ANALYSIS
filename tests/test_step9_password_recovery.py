@@ -223,15 +223,103 @@ def test_forgot_password_brute_force_lockout_and_anti_enumeration(rec_app):
     )
     assert locked.status_code == 429
 
-    # Email recovery path uses uniform anti-enumeration notice when SMTP isn't enabled
+    # Unconfigured SMTP refuses email mode transparently without faking delivery
     anon2 = rec_app.test_client()
-    em = anon2.post(
+    em_no_smtp = anon2.post(
         "/forgot-password",
-        data={"csrf_token": _csrf(anon2.get("/forgot-password").data), "mode": "email", "identifier": "nobody@test.local"},
+        data={"csrf_token": _csrf(anon2.get("/forgot-password").data), "mode": "email", "identifier": "eng_bravo@test.local"},
+    )
+    assert em_no_smtp.status_code == 400
+    assert b"SMTP email delivery is not configured yet" in em_no_smtp.data
+
+
+def test_smtp_email_otp_and_anti_enumeration(rec_app, monkeypatch):
+    admin_client = rec_app.test_client()
+    _setup_admin(admin_client)
+    eng_client = rec_app.test_client()
+    _register_eng(eng_client, "eng_delta", "Eng@Pass123!")
+
+    sent_messages = []
+
+    class _FakeSMTP:
+        def __init__(self, _host, _port, timeout=10):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def starttls(self):
+            pass
+
+        def login(self, _u, _p):
+            pass
+
+        def send_message(self, msg):
+            sent_messages.append({"to": msg["To"], "body": msg.get_content()})
+
+    monkeypatch.setenv("SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_USER", "noreply@test.local")
+    monkeypatch.setenv("SMTP_PASSWORD", "app-pass-placeholder")
+    monkeypatch.setattr("security.smtplib.SMTP", _FakeSMTP)
+
+    anon = rec_app.test_client()
+    tok = _csrf(anon.get("/forgot-password").data)
+
+    # Unknown email shows uniform notice and sends nothing
+    r_unknown = anon.post(
+        "/forgot-password",
+        data={"csrf_token": tok, "mode": "email", "identifier": "nobody@test.local"},
         follow_redirects=True,
     )
-    assert em.status_code == 200
-    assert b"If an active account matching that email exists" in em.data
+    assert r_unknown.status_code == 200
+    assert b"If an active account matching that email exists" in r_unknown.data
+    assert len(sent_messages) == 0
+
+    # Valid user receives 6-digit OTP + 15-min reset link via SMTP
+    r_known = anon.post(
+        "/forgot-password",
+        data={"csrf_token": tok, "mode": "email", "identifier": "eng_delta@test.local"},
+        follow_redirects=True,
+    )
+    assert r_known.status_code == 200
+    assert b"If an active account matching that email exists" in r_known.data
+    assert len(sent_messages) == 1 and sent_messages[0]["to"] == "eng_delta@test.local"
+    otp_match = re.search(r"recovery code \(valid 15 minutes\): (\d{6})", sent_messages[0]["body"])
+    assert otp_match, "6-digit OTP missing in email body"
+    otp_code = otp_match.group(1)
+
+    # Verify 6-digit OTP resets password cleanly
+    reset_ok = anon.post(
+        "/forgot-password",
+        data={
+            "csrf_token": tok,
+            "mode": "recovery_code",
+            "identifier": "eng_delta@test.local",
+            "recovery_code": otp_code,
+            "new_password": "Delta@NewPass9!",
+            "confirm_password": "Delta@NewPass9!",
+        },
+        follow_redirects=False,
+    )
+    assert reset_ok.status_code in (302, 303) and "/login" in reset_ok.headers["Location"]
+
+    # Replay of same 6-digit OTP fails
+    replay = anon.post(
+        "/forgot-password",
+        data={
+            "csrf_token": tok,
+            "mode": "recovery_code",
+            "identifier": "eng_delta@test.local",
+            "recovery_code": otp_code,
+            "new_password": "Delta@Another9!",
+            "confirm_password": "Delta@Another9!",
+        },
+    )
+    assert replay.status_code == 401
 
 
 def test_admin_reset_token_rbac_expiry_replay_and_cli_reset(rec_app):

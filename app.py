@@ -122,13 +122,16 @@ from security import (
     check_login_rate_limit,
     clear_login_failures,
     configure_security_logging,
+    generate_email_otp,
     generate_recovery_codes,
     generate_reset_token,
     get_client_ip,
+    hash_email_otp,
     hash_password,
     hash_recovery_code,
     hash_reset_token,
     is_smtp_configured,
+    normalize_recovery_code,
     record_failed_login,
     record_security_event,
     reset_endpoint_rate_limits,
@@ -1809,46 +1812,78 @@ def create_app(test_config: dict | None = None) -> Flask:
 
             if mode == "email":
                 user = _find_user_by_identifier(identifier)
-                if smtp_enabled and user is not None and user.is_active and user.email:
+                if not smtp_enabled:
+                    flash(
+                        "Cannot send email: SMTP email delivery is not configured yet on this server. "
+                        "Configure SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD in .env / Railway Variables, "
+                        "or use a pre-saved Backup Code / Admin Reset Link.",
+                        "error",
+                    )
+                    return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 400
+
+                if user is not None and user.is_active and user.email:
                     now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+                    expires_at = now_naive + timedelta(seconds=RESET_TOKEN_TTL_SECONDS)
                     PasswordResetToken.query.filter_by(user_id=user.id, used_at=None).update({"used_at": now_naive})
                     raw_token, token_hash = generate_reset_token()
+                    otp_code = generate_email_otp()
+                    otp_hash = hash_email_otp(user.id, otp_code)
                     db.session.add(
                         PasswordResetToken(
                             user_id=user.id,
                             token_hash=token_hash,
                             issued_by_user_id=None,
-                            expires_at=now_naive + timedelta(seconds=RESET_TOKEN_TTL_SECONDS),
+                            expires_at=expires_at,
+                        )
+                    )
+                    db.session.add(
+                        PasswordResetToken(
+                            user_id=user.id,
+                            token_hash=otp_hash,
+                            issued_by_user_id=None,
+                            expires_at=expires_at,
                         )
                     )
                     db.session.commit()
                     reset_url = url_for("reset_password_token", token=raw_token, _external=True)
                     try:
-                        send_password_reset_email(user.email, user.username, reset_url)
-                        _log_audit("PASSWORD_RESET_EMAIL_SENT", f"Reset link dispatched for user #{user.id}", actor=user)
+                        send_password_reset_email(user.email, user.username, reset_url, otp_code=otp_code)
+                        _log_audit("PASSWORD_RESET_EMAIL_SENT", f"Reset link & 6-digit OTP dispatched for user #{user.id}", actor=user)
                     except Exception:
                         sec_logger.warning("PASSWORD_RESET_EMAIL_ERROR user_id=%s", user.id)
                 flash(
-                    "If an active account matching that email exists and SMTP mail is enabled, a 15-minute reset link has been sent.",
+                    "If an active account matching that email exists and SMTP mail is enabled, a 6-digit recovery code and 15-minute reset link have been sent.",
                     "success",
                 )
-                return redirect(url_for("login"))
+                return redirect(url_for("forgot_password"))
 
-            # Default offline + cloud-safe verification via hashed one-time recovery backup code
+            # Verify via either 12-char saved Backup Code OR 6-digit Email OTP code
             raw_code = request.form.get("recovery_code") or ""
+            cleaned_code = normalize_recovery_code(raw_code)
             new_pw = request.form.get("new_password") or ""
             confirm_pw = request.form.get("confirm_password") or ""
 
             user = _find_user_by_identifier(identifier)
             matched_code = None
+            matched_otp_token = None
+            now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
             if user is not None and user.is_active:
-                unused = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).all()
-                for candidate in unused:
-                    if verify_recovery_code(candidate.code_hash, raw_code):
-                        matched_code = candidate
-                        break
+                if len(cleaned_code) == 6 and cleaned_code.isdigit():
+                    otp_rec = PasswordResetToken.query.filter_by(
+                        user_id=user.id,
+                        token_hash=hash_email_otp(user.id, cleaned_code),
+                        used_at=None,
+                    ).first()
+                    if otp_rec is not None and otp_rec.expires_at > now_naive:
+                        matched_otp_token = otp_rec
+                else:
+                    unused = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).all()
+                    for candidate in unused:
+                        if verify_recovery_code(candidate.code_hash, raw_code):
+                            matched_code = candidate
+                            break
 
-            if matched_code is None:
+            if matched_code is None and matched_otp_token is None:
                 record_failed_login(db, LoginAttempt, f"recover:{identifier.lower()}", ip_addr)
                 sec_logger.warning("PASSWORD_RESET_FAILED ip=%s user=%s", ip_addr, identifier[:40])
                 _log_audit("PASSWORD_RESET_FAILED", f"Failed recovery verification for identifier={identifier[:40]}")
@@ -1858,12 +1893,18 @@ def create_app(test_config: dict | None = None) -> Flask:
             try:
                 if new_pw != confirm_pw:
                     raise ValueError("New password and confirmation do not match.")
-                now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
                 _apply_password_reset(user, new_pw)
-                matched_code.used_at = now_naive
+                if matched_code is not None:
+                    matched_code.used_at = now_naive
+                    audit_evt = "PASSWORD_RESET_RECOVERY_CODE"
+                    audit_msg = "Password reset verified with single-use backup code"
+                else:
+                    matched_otp_token.used_at = now_naive
+                    audit_evt = "PASSWORD_RESET_EMAIL_OTP"
+                    audit_msg = "Password reset verified with 6-digit email recovery code"
                 db.session.commit()
-                sec_logger.info("PASSWORD_RESET_RECOVERY_CODE user_id=%s ip=%s", user.id, ip_addr)
-                _log_audit("PASSWORD_RESET_RECOVERY_CODE", "Password reset verified with single-use recovery code", actor=user)
+                sec_logger.info("%s user_id=%s ip=%s", audit_evt, user.id, ip_addr)
+                _log_audit(audit_evt, audit_msg, actor=user)
                 flash("Identity verified with recovery code and password updated. Please sign in.", "success")
                 return redirect(url_for("login"))
             except ValueError as exc:
