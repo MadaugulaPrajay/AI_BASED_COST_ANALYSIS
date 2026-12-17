@@ -12,6 +12,7 @@
     </p>
   </div>
   <div class="actions">
+    <a class="button primary" href="{{ url_for('project_planning', project_id=project.id) }}">Drawing Plan &amp; Cost →</a>
     <a class="button primary" href="{{ url_for('quantity_estimator', project_id=project.id) }}">IS 1200 Quantity Engine →</a>
     <a class="button" href="{{ url_for('project_bbs', project_id=project.id) }}">BBS (Steel) →</a>
     <a class="button" href="{{ url_for('structured_boq', project_id=project.id) }}">Abstract BOQ →</a>

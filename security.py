@@ -322,6 +322,59 @@ def validate_dxf_upload(file_storage) -> None:
             raise ValueError("Invalid DXF content signature.")
 
 
+ALLOWED_DRAWING_EXTENSIONS = {"dxf", "pdf", "png", "jpg", "jpeg", "webp"}
+
+_DRAWING_MIME_BY_EXT = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".dxf": "application/dxf",
+}
+
+
+def validate_drawing_upload(file_storage) -> tuple[str, str]:
+    """Validate uploaded architectural/CAD drawing (.png, .jpg, .jpeg, .webp, .pdf, .dxf).
+
+    Returns (extension_without_dot, mime_type) and raises ValueError on empty or spoofed files.
+    """
+    if not file_storage or not file_storage.filename:
+        raise ValueError("Select a drawing file (.png, .jpg, .webp, .pdf, or .dxf) to analyze.")
+
+    lower_name = file_storage.filename.lower().strip()
+    matched_ext = next((ext for ext in _DRAWING_MIME_BY_EXT if lower_name.endswith(ext)), None)
+    if not matched_ext:
+        raise ValueError("Supported drawing formats are PNG, JPG, JPEG, WEBP, PDF, and AutoCAD DXF.")
+
+    if matched_ext == ".dxf":
+        validate_dxf_upload(file_storage)
+        return "dxf", _DRAWING_MIME_BY_EXT[matched_ext]
+
+    stream = file_storage.stream
+    pos = stream.tell()
+    header = stream.read(16)
+    stream.seek(0, 2)
+    size_bytes = stream.tell()
+    stream.seek(pos)
+
+    if size_bytes <= 0 or not header:
+        raise ValueError("The uploaded drawing file is empty.")
+    if size_bytes > 8 * 1024 * 1024:
+        raise ValueError("Drawing file must not exceed 8 MB.")
+
+    if matched_ext == ".pdf" and not header.lstrip().startswith(b"%PDF-"):
+        raise ValueError("Invalid PDF signature. Upload a genuine PDF floor plan.")
+    if matched_ext == ".png" and not header.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid PNG image signature.")
+    if matched_ext in (".jpg", ".jpeg") and not header.startswith(b"\xff\xd8\xff"):
+        raise ValueError("Invalid JPEG image signature.")
+    if matched_ext == ".webp" and not (header[:4] == b"RIFF" and header[8:12] == b"WEBP"):
+        raise ValueError("Invalid WEBP image signature.")
+
+    return matched_ext.lstrip("."), _DRAWING_MIME_BY_EXT[matched_ext]
+
+
 def sanitize_excel_cell(value):
     """Neutralize spreadsheet formula injection when exporting user-supplied text."""
     if not isinstance(value, str):

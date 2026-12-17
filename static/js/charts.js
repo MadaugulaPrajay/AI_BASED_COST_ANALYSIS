@@ -180,6 +180,105 @@
     host.appendChild(legend);
   }
 
+  function renderGanttChart(host, cfg) {
+    const tasks = cfg.tasks || [];
+    const totalDays = Math.max(Number(cfg.total_days) || 1, 1);
+    if (!tasks.length) return;
+
+    const w = 680;
+    const rowH = 40;
+    const pad = { top: 22, right: 115, bottom: 28, left: 220 };
+    const h = pad.top + tasks.length * rowH + pad.bottom;
+    const plotW = w - pad.left - pad.right;
+
+    const svg = svgEl("svg", { viewBox: `0 0 ${w} ${h}`, class: "chart-svg", role: "img", "aria-label": cfg.title || "Schedule Gantt" });
+
+    for (let t = 0; t <= 4; t++) {
+      const frac = t / 4;
+      const x = pad.left + plotW * frac;
+      const dayVal = Math.max(1, Math.round(totalDays * frac));
+      svg.appendChild(svgEl("line", { x1: x, y1: pad.top - 4, x2: x, y2: h - pad.bottom, stroke: "#e4edf2" }));
+      svg.appendChild(svgEl("text", { x, y: h - 10, "text-anchor": "middle", class: "chart-axis" }, t === 0 ? "Day 1" : `Day ${dayVal}`));
+    }
+
+    tasks.forEach((task, idx) => {
+      const y = pad.top + idx * rowH;
+      const startDay = Math.max(1, Number(task.start_day) || 1);
+      const dur = Math.max(1, Number(task.duration_days) || 1);
+      const xStart = pad.left + ((startDay - 1) / totalDays) * plotW;
+      const bw = Math.max(8, (dur / totalDays) * plotW);
+      const color = task.color || PALETTE[idx % PALETTE.length];
+
+      svg.appendChild(svgEl("text", { x: 4, y: y + 21, class: "chart-lbl" }, (task.label || "").slice(0, 32)));
+      svg.appendChild(svgEl("rect", { x: pad.left, y: y + 7, width: plotW, height: 20, rx: 4, fill: "#edf3f7" }));
+      const bar = svgEl("rect", { x: xStart.toFixed(1), y: y + 7, width: bw.toFixed(1), height: 20, rx: 4, fill: color });
+      bar.appendChild(
+        svgEl(
+          "title",
+          {},
+          `${task.label}: Day ${startDay}–${startDay + dur - 1} (${dur} days) · ${formatINR(task.cost)}`
+        )
+      );
+      svg.appendChild(bar);
+      svg.appendChild(
+        svgEl(
+          "text",
+          { x: pad.left + plotW + 8, y: y + 21, class: "chart-val" },
+          `${dur}d · ${formatINR(task.cost)}`
+        )
+      );
+    });
+
+    host.appendChild(svg);
+  }
+
+  function renderCashflowLine(host, cfg) {
+    const xLabels = cfg.x_labels || [];
+    const values = cfg.values || [];
+    const weekly = cfg.weekly_values || [];
+    if (!xLabels.length || !values.length) return;
+
+    const w = 640;
+    const h = 230;
+    const pad = { top: 20, right: 26, bottom: 40, left: 78 };
+    const plotW = w - pad.left - pad.right;
+    const plotH = h - pad.top - pad.bottom;
+
+    const maxVal = Math.max(...values.map((v) => Number(v) || 0), 1);
+    const svg = svgEl("svg", { viewBox: `0 0 ${w} ${h}`, class: "chart-svg", role: "img", "aria-label": cfg.title || "Cumulative Cash Flow" });
+
+    for (let t = 0; t <= 4; t++) {
+      const frac = t / 4;
+      const y = pad.top + plotH * (1 - frac);
+      svg.appendChild(svgEl("line", { x1: pad.left, y1: y, x2: w - pad.right, y2: y, stroke: "#e4edf2" }));
+      svg.appendChild(svgEl("text", { x: pad.left - 8, y: y + 4, "text-anchor": "end", class: "chart-axis" }, formatINR(maxVal * frac)));
+    }
+
+    const xStep = xLabels.length > 1 ? plotW / (xLabels.length - 1) : plotW;
+    const labelEvery = Math.max(1, Math.ceil(xLabels.length / 10));
+    const pts = [];
+    values.forEach((v, xi) => {
+      const x = pad.left + (xLabels.length > 1 ? xi * xStep : plotW / 2);
+      const y = pad.top + plotH * (1 - (Number(v) || 0) / maxVal);
+      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+      if (xi % labelEvery === 0 || xi === xLabels.length - 1) {
+        svg.appendChild(svgEl("text", { x, y: h - 14, "text-anchor": "middle", class: "chart-axis" }, xLabels[xi]));
+      }
+    });
+
+    svg.appendChild(svgEl("polyline", { fill: "none", stroke: "#247ba0", "stroke-width": 2.8, points: pts.join(" ") }));
+    values.forEach((v, xi) => {
+      const x = pad.left + (xLabels.length > 1 ? xi * xStep : plotW / 2);
+      const y = pad.top + plotH * (1 - (Number(v) || 0) / maxVal);
+      const dot = svgEl("circle", { cx: x.toFixed(1), cy: y.toFixed(1), r: 3.8, fill: "#183b56" });
+      const wk = Number(weekly[xi] || 0);
+      dot.appendChild(svgEl("title", {}, `${xLabels[xi]}: Cumulative ${formatINR(v)} (+${formatINR(wk)}/wk)`));
+      svg.appendChild(dot);
+    });
+
+    host.appendChild(svg);
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll("[data-chart]").forEach((host) => {
       let cfg;
@@ -191,6 +290,8 @@
       if (cfg.type === "hbar") renderHorizontalBar(host, cfg);
       else if (cfg.type === "grouped_bar") renderGroupedBar(host, cfg);
       else if (cfg.type === "line_sensitivity") renderSensitivityLine(host, cfg);
+      else if (cfg.type === "gantt") renderGanttChart(host, cfg);
+      else if (cfg.type === "line_cashflow") renderCashflowLine(host, cfg);
     });
   });
 })();

@@ -86,6 +86,10 @@ The application currently accepts `.xlsx` files only.
 - **Stage 7 — Viva Analytics & Verification Audit (`verification_engine.py`, `static/js/charts.js`, `/projects/<id>/verification`):**
   - Zero-CDN local SVG cost visualization charts on **Structured BOQ** (Work-Section split & Category breakdown), **Resource Statement** (Local Market vs. SOR grouped comparison), **ML Forecasting** (Hold-out MAE/RMSE & Cement/Steel sensitivity curves), and **Public Demo**.
   - **Verification & Rounding Audit (`/projects/<id>/verification`, `/projects/<id>/verification.pdf`):** Live project arithmetic reconciliation plus side-by-side manual vs. Python engine cross-check for a G+2 Residential benchmark (`12 m × 10 m × 3 floors = 360 m²`), exportable as PDF.
+- **Stage 8 — Drawing-Driven Project Planning & Cost Analysis (`planning_engine.py`, `/projects/<id>/planning`, `/projects/<id>/planning.pdf`):**
+  - Unified drawing ingestion supporting **Floor Plan Images / PDFs** (`.png`, `.jpg`, `.jpeg`, `.webp`, `.pdf` via Gemini Vision with magic-byte upload checks and explicit missing-dimension flags) as well as **AutoCAD `.dxf` drawings** (`ezdxf` offline + 1-click Sample G+2 CAD loader).
+  - Stages extracted components in an editable engineering review table with pre-filled demonstration Local Market rates (optional/toggleable for unpriced takeoff) before running Python's IS 1200 & Rate Analysis engines.
+  - Generates 4-phase construction sequencing (Site & Substructure → RCC Frame & Masonry → Plastering, Flooring & Openings → Finishing & MEP), labour-driven Gantt timeline, cumulative weekly cash-flow S-curve (`charts.js`), material/labour cost summary, ML benchmark cross-check, and Planning PDF export.
 
 ## Project structure
 ```text
@@ -97,6 +101,7 @@ The application currently accepts `.xlsx` files only.
 ├── rate_engine.py           # Material/labour/equipment rate analysis & resource aggregation
 ├── bbs_engine.py            # IS 2502 / SP 34 BBS calculator & Substructure/Superstructure BOQ abstract
 ├── dxf_parser.py            # AutoCAD .dxf parser (ezdxf) & sample G+2 plan generator
+├── planning_engine.py       # 4-phase construction planning, Gantt/S-curve & drawing takeoff mapper
 ├── forecasting_engine.py    # Explainable scikit-learn regression suite & sensitivity analysis
 ├── gemini_service.py        # Google Gen AI SDK (google-genai) assistant & structured extraction
 ├── ai_tools.py              # Allowlisted deterministic tool functions for Gemini function calling
@@ -104,7 +109,7 @@ The application currently accepts `.xlsx` files only.
 ├── data/                    # Normative residential cost benchmark CSV
 ├── templates/               # Jinja2 HTML views
 ├── static/                  # CSS, CSP-safe JS (including SVG charts), sample Excel template
-├── tests/                   # Pytest verification suite (52 tests covering Stages 1–7 & Security)
+├── tests/                   # Pytest verification suite (56 tests covering Stages 1–8 & Security)
 ├── .env.example             # Environment variable template (copy to .env)
 ├── .gitignore               # Excludes .env, .venv, construction.db, uploads/*
 └── requirements.txt

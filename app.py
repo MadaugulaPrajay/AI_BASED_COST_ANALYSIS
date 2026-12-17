@@ -80,7 +80,13 @@ from gemini_service import (
     ENGINEERING_WARNING,
     ask_construction_assistant,
     extract_building_requirements,
+    extract_drawing_for_planning,
     load_gemini_config,
+)
+from planning_engine import (
+    build_project_plan,
+    dxf_parsed_to_plan_items,
+    vision_extraction_to_plan_items,
 )
 from demo_data import create_villa_parking_pool_demo
 from bbs_engine import (
@@ -119,6 +125,7 @@ from security import (
     reset_endpoint_rate_limits,
     resolve_secret_key,
     sanitize_excel_cell,
+    validate_drawing_upload,
     validate_dxf_upload,
     validate_email,
     validate_password_strength,
@@ -455,6 +462,61 @@ class DxfExtractedItem(db.Model):
     suggested_activity = db.Column(db.String(60), nullable=False)
     suggested_description = db.Column(db.String(200), nullable=False)
     default_unit = db.Column(db.String(20), default="m3", nullable=False)
+    status = db.Column(db.String(20), default="pending", nullable=False)
+    linked_item_id = db.Column(db.Integer, nullable=True)
+
+
+class DrawingPlanBatch(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id"), nullable=False)
+    source_type = db.Column(db.String(20), default="vision", nullable=False)
+    original_filename = db.Column(db.String(200), nullable=False)
+    mime_type = db.Column(db.String(80), default="application/octet-stream", nullable=False)
+    stored_path = db.Column(db.String(300), default="", nullable=False)
+    summary = db.Column(db.Text, default="", nullable=False)
+    footprint_area_m2 = db.Column(db.Float, nullable=True)
+    floors_detected = db.Column(db.Integer, nullable=True)
+    rooms_json = db.Column(db.Text, default="[]", nullable=False)
+    scale_note = db.Column(db.String(260), default="", nullable=False)
+    assumptions_json = db.Column(db.Text, default="[]", nullable=False)
+    missing_info_json = db.Column(db.Text, default="[]", nullable=False)
+    warnings_json = db.Column(db.Text, default="[]", nullable=False)
+    model_used = db.Column(db.String(80), default="", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "drawing_batches",
+            lazy=True,
+            cascade="all, delete-orphan",
+            order_by="DrawingPlanBatch.id.desc()",
+        ),
+    )
+    items = db.relationship(
+        "DrawingPlanItem",
+        backref="batch",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="DrawingPlanItem.id",
+    )
+
+
+class DrawingPlanItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    batch_id = db.Column(db.Integer, db.ForeignKey("drawing_plan_batch.id"), nullable=False)
+    activity_key = db.Column(db.String(60), nullable=False)
+    boq_description = db.Column(db.String(200), nullable=False)
+    work_section = db.Column(db.String(40), default="Superstructure", nullable=False)
+    method_field = db.Column(db.String(40), default="", nullable=False)
+    method_value = db.Column(db.String(60), default="", nullable=False)
+    fields_json = db.Column(db.Text, default="[]", nullable=False)
+    openings_json = db.Column(db.Text, default="[]", nullable=False)
+    missing_inputs_json = db.Column(db.Text, default="[]", nullable=False)
+    assumptions_json = db.Column(db.Text, default="[]", nullable=False)
+    suggested_template_key = db.Column(db.String(60), default="", nullable=False)
+    demo_unit_rate = db.Column(db.Float, default=0.0, nullable=False)
+    unit = db.Column(db.String(20), default="m3", nullable=False)
     status = db.Column(db.String(20), default="pending", nullable=False)
     linked_item_id = db.Column(db.Integer, nullable=True)
 
@@ -3677,6 +3739,500 @@ def create_app(test_config: dict | None = None) -> Flask:
         db.session.commit()
         flash(f"Rejected DXF extraction '{dxf_item.role}' ({dxf_item.layer_name}); nothing transferred to Measurement Book.", "success")
         return redirect(url_for("project_dxf", project_id=pid))
+
+    # ---------- STEP 8: DRAWING-TO-PLANNING & COST ANALYSIS ----------
+
+    def _serialize_plan_batch(batch: DrawingPlanBatch) -> dict:
+        items_view = []
+        for it in batch.items:
+            fields = json.loads(it.fields_json or "[]")
+            openings = json.loads(it.openings_json or "[]")
+            missing_inputs = json.loads(it.missing_inputs_json or "[]")
+            assumptions = json.loads(it.assumptions_json or "[]")
+            items_view.append(
+                {
+                    "item": it,
+                    "activity_name": ACTIVITIES.get(it.activity_key, {}).get("name", it.activity_key),
+                    "fields": fields,
+                    "openings": openings,
+                    "missing_inputs": missing_inputs,
+                    "assumptions": assumptions,
+                }
+            )
+        return {
+            "batch": batch,
+            "rooms": json.loads(batch.rooms_json or "[]"),
+            "assumptions": json.loads(batch.assumptions_json or "[]"),
+            "missing_info": json.loads(batch.missing_info_json or "[]"),
+            "warnings": json.loads(batch.warnings_json or "[]"),
+            "items": items_view,
+            "pending_count": sum(1 for x in items_view if x["item"].status == "pending"),
+            "approved_count": sum(1 for x in items_view if x["item"].status == "approved"),
+        }
+
+    def _persist_drawing_plan_items(batch: DrawingPlanBatch, proposed_items: list[dict]) -> None:
+        for pitem in proposed_items:
+            db.session.add(
+                DrawingPlanItem(
+                    batch_id=batch.id,
+                    activity_key=pitem["activity_key"],
+                    boq_description=pitem["boq_description"][:200],
+                    work_section=pitem.get("work_section") or "Superstructure",
+                    method_field=pitem.get("method_field") or "",
+                    method_value=pitem.get("method_value") or "",
+                    fields_json=json.dumps(pitem.get("fields") or []),
+                    openings_json=json.dumps(pitem.get("openings") or []),
+                    missing_inputs_json=json.dumps(pitem.get("missing_inputs") or []),
+                    assumptions_json=json.dumps(pitem.get("assumptions") or []),
+                    suggested_template_key=pitem.get("suggested_template_key") or "",
+                    demo_unit_rate=float(pitem.get("demo_unit_rate") or 0.0),
+                    unit=pitem.get("unit") or "m3",
+                    status="pending",
+                )
+            )
+
+    def _compute_planning_context(project: Project, crew_factor: float = 1.0) -> tuple[dict, dict, dict, dict]:
+        totals = project_totals(project)
+        abstract = build_abstract_estimate(project, totals)
+        aggregated = aggregate_project_resources(project.items)
+        ml_benchmark = None
+        if totals["total_built_up_area"] >= 10.0:
+            try:
+                ml_benchmark = predict_project_cost(
+                    total_built_up_area_m2=totals["total_built_up_area"],
+                    floors=max(1, min(200, int(project.floors or 1))),
+                    boq_grand_total=totals["grand_total"],
+                )
+            except Exception:
+                ml_benchmark = None
+        plan = build_project_plan(
+            project,
+            totals,
+            abstract,
+            aggregated,
+            ml_benchmark=ml_benchmark,
+            crew_factor=crew_factor,
+        )
+        return totals, abstract, aggregated, plan
+
+    @application.route("/projects/<int:project_id>/planning", methods=["GET", "POST"])
+    @login_required
+    def project_planning(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        cfg, factory, today_key, usage_today = _get_gemini_runtime()
+        layer_mapping = dict(DEFAULT_LAYER_MAPPING)
+
+        if request.method == "POST":
+            allowed_rate, retry_after = check_endpoint_rate_limit(
+                f"planning-draw:{g.current_user.id}",
+                max_calls=20,
+                window_seconds=300,
+                db=db,
+                RateLimitBucket=RateLimitBucket,
+            )
+            if not allowed_rate:
+                flash(f"Too many drawing analysis requests. Wait {retry_after}s and retry.", "error")
+                return redirect(url_for("project_planning", project_id=project.id))
+
+            use_sample_dxf = request.form.get("use_sample_dxf") == "1"
+            scale_raw = (request.form.get("scale_to_m") or "").strip()
+            scale_hint = (request.form.get("scale_hint") or "").strip()
+            floor_hint_raw = (request.form.get("floor_hint") or "").strip()
+            drawing_notes = (request.form.get("drawing_notes") or "").strip()
+
+            try:
+                floors_hint = (
+                    safe_int(floor_hint_raw, "Floors hint", min_value=1, max_value=200)
+                    if floor_hint_raw
+                    else max(1, int(project.floors or 1))
+                )
+                override_scale = safe_float(scale_raw, "Scale factor (m/unit)", min_value=0.00001) if scale_raw else None
+            except ValueError as exc:
+                flash(str(exc), "error")
+                return redirect(url_for("project_planning", project_id=project.id))
+
+            plan_dir = Path(application.config["UPLOAD_DIR"]) / "planning" / f"project_{project.id}"
+            plan_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+
+            if use_sample_dxf:
+                stored = plan_dir / f"{stamp}_{uuid.uuid4().hex[:8]}_sample_g2_plan.dxf"
+                create_sample_dxf(stored)
+                parsed = parse_dxf_file(stored, layer_mapping=layer_mapping, override_scale_to_m=override_scale)
+                proposed = dxf_parsed_to_plan_items(parsed, floors_hint=floors_hint)
+                batch = DrawingPlanBatch(
+                    project_id=project.id,
+                    source_type="dxf",
+                    original_filename="sample_g2_plan.dxf",
+                    mime_type="application/dxf",
+                    stored_path=str(stored),
+                    summary=f"Sample G+2 residential CAD floor plan ({len(proposed)} structural/architectural layer groups).",
+                    floors_detected=floors_hint,
+                    scale_note=parsed["scale_note"],
+                    assumptions_json=json.dumps(
+                        ["CAD layers parsed deterministically via ezdxf; enter missing depths, thicknesses & heights before approving."]
+                    ),
+                    missing_info_json=json.dumps(
+                        ["2D CAD drawings do not carry slab thickness, footing depth, or wall/column heights — verify every highlighted input."]
+                    ),
+                    warnings_json=json.dumps(parsed["warnings"]),
+                    model_used="ezdxf",
+                )
+                db.session.add(batch)
+                db.session.flush()
+                _persist_drawing_plan_items(batch, proposed)
+                db.session.commit()
+                flash(
+                    f"Loaded sample G+2 CAD plan: {len(proposed)} construction component(s) staged for verification & costing.",
+                    "success",
+                )
+                return redirect(url_for("project_planning", project_id=project.id))
+
+            file = request.files.get("drawing_file")
+            try:
+                ext, mime_type = validate_drawing_upload(file)
+            except ValueError as exc:
+                sec_logger.warning("PLANNING_DRAWING_REJECTED user_id=%s project_id=%s reason=%s", g.current_user.id, project.id, exc)
+                flash(str(exc), "error")
+                return redirect(url_for("project_planning", project_id=project.id))
+
+            safe_name = secure_filename(file.filename) or f"drawing.{ext}"
+            stored = plan_dir / f"{stamp}_{uuid.uuid4().hex[:10]}_{safe_name}"
+
+            if ext == "dxf":
+                try:
+                    file.save(stored)
+                    parsed = parse_dxf_file(stored, layer_mapping=layer_mapping, override_scale_to_m=override_scale)
+                    proposed = dxf_parsed_to_plan_items(parsed, floors_hint=floors_hint)
+                    if not proposed:
+                        flash("No mapped CAD geometry layers found in this DXF file. Verify layer names (WALL_EXT, WALL_INT, COLUMN, FOOTING, DOOR, WINDOW, SLAB).", "error")
+                        return redirect(url_for("project_planning", project_id=project.id))
+
+                    batch = DrawingPlanBatch(
+                        project_id=project.id,
+                        source_type="dxf",
+                        original_filename=safe_name[:200],
+                        mime_type=mime_type,
+                        stored_path=str(stored),
+                        summary=f"AutoCAD DXF takeoff from '{safe_name}' ({len(proposed)} layer group(s)).",
+                        floors_detected=floors_hint,
+                        scale_note=parsed["scale_note"],
+                        assumptions_json=json.dumps(
+                            [f"Parsed DXF units: {parsed['unit_label']} ({parsed['scale_to_m']} m/unit); floor count hint = {floors_hint}."]
+                        ),
+                        missing_info_json=json.dumps(
+                            ["Verify wall height, wall thickness, slab thickness, and footing pad depth before approving."]
+                        ),
+                        warnings_json=json.dumps(parsed["warnings"]),
+                        model_used="ezdxf",
+                    )
+                    db.session.add(batch)
+                    db.session.flush()
+                    _persist_drawing_plan_items(batch, proposed)
+                    db.session.commit()
+                    flash(
+                        f"Read DXF drawing '{safe_name}' → staged {len(proposed)} item(s). Review & fill missing depths/heights below to generate Cost Analysis.",
+                        "success",
+                    )
+                    return redirect(url_for("project_planning", project_id=project.id))
+                except ValueError as exc:
+                    db.session.rollback()
+                    flash(f"DXF validation error: {exc}", "error")
+                    return redirect(url_for("project_planning", project_id=project.id))
+                except Exception:
+                    db.session.rollback()
+                    sec_logger.warning("PLANNING_DXF_PARSE_ERROR user_id=%s project_id=%s", g.current_user.id, project.id)
+                    flash("Could not parse uploaded DXF file. Confirm it is a valid AutoCAD ASCII/binary .dxf.", "error")
+                    return redirect(url_for("project_planning", project_id=project.id))
+
+            # Image or PDF architectural/structural drawing via Gemini Vision
+            raw_bytes = file.read()
+            stored.write_bytes(raw_bytes)
+            result = extract_drawing_for_planning(
+                raw_bytes,
+                mime_type=mime_type,
+                filename=safe_name,
+                scale_hint=scale_hint,
+                floor_hint=str(floors_hint),
+                notes=drawing_notes,
+                usage_count_today=usage_today,
+                config=cfg,
+                client_factory=factory,
+            )
+            if not result.get("ok"):
+                flash(
+                    f"Could not read drawing via Gemini Vision ({result.get('error_code')}): {result.get('message')} "
+                    "You can also upload an AutoCAD .dxf drawing offline without an AI key.",
+                    "error",
+                )
+                return redirect(url_for("project_planning", project_id=project.id))
+
+            ext_data = result["extraction"]
+            proposed = vision_extraction_to_plan_items(ext_data)
+            log_entry = AIInteractionLog(
+                project_id=project.id,
+                user_id=g.current_user.id,
+                mode="drawing_plan",
+                user_prompt=f"Drawing takeoff: {safe_name}",
+                assistant_response=json.dumps(ext_data),
+                model_used=result["model"],
+                tools_used="[]",
+                date_key=today_key,
+                visible_in_chat=False,
+            )
+            db.session.add(log_entry)
+
+            batch = DrawingPlanBatch(
+                project_id=project.id,
+                source_type="vision",
+                original_filename=safe_name[:200],
+                mime_type=mime_type,
+                stored_path=str(stored),
+                summary=ext_data.get("summary") or f"Floor plan analysis for '{safe_name}'",
+                footprint_area_m2=ext_data.get("building_footprint_area_m2"),
+                floors_detected=ext_data.get("floors_detected"),
+                rooms_json=json.dumps(ext_data.get("rooms_detected") or []),
+                scale_note=ext_data.get("drawing_scale_note") or "",
+                assumptions_json=json.dumps(ext_data.get("assumptions_made") or []),
+                missing_info_json=json.dumps(ext_data.get("missing_information_and_uncertainty") or []),
+                warnings_json=json.dumps([]),
+                model_used=result["model"],
+            )
+            db.session.add(batch)
+            db.session.flush()
+            _persist_drawing_plan_items(batch, proposed)
+            db.session.commit()
+            flash(
+                f"Gemini Vision ({result['model']}) read '{safe_name}' → staged {len(proposed)} item(s). "
+                "Verify highlighted missing dimensions below and click Approve to compute Cost Analysis.",
+                "success",
+            )
+            return redirect(url_for("project_planning", project_id=project.id))
+
+        # GET: compute live construction plan, timeline, cash-flow S-curve, and cost analysis
+        crew_raw = (request.args.get("crew_factor") or "1.0").strip()
+        try:
+            crew_factor = safe_float(crew_raw, "Crew productivity factor", min_value=0.5, max_value=3.0)
+        except ValueError:
+            crew_factor = 1.0
+
+        totals, abstract, aggregated, plan = _compute_planning_context(project, crew_factor=crew_factor)
+        batches_view = [_serialize_plan_batch(b) for b in project.drawing_batches]
+        return render_template(
+            "planning.html",
+            project=project,
+            totals=totals,
+            abstract=abstract,
+            aggregated=aggregated,
+            plan=plan,
+            batches=batches_view,
+            work_sections=ALLOWED_WORK_SECTIONS,
+            ai_configured=cfg.is_configured,
+            ai_model=cfg.model,
+            usage_today=usage_today,
+            daily_limit=cfg.daily_limit,
+            crew_factor=crew_factor,
+            engineering_warning=ENGINEERING_WARNING,
+        )
+
+    @application.route("/planning-batches/<int:batch_id>/approve", methods=["POST"])
+    @login_required
+    def approve_drawing_plan_batch(batch_id):
+        batch = db.get_or_404(DrawingPlanBatch, batch_id)
+        project = _authorize_project(batch.project)
+        selected_ids = {int(x) for x in request.form.getlist("approve_item_id[]") if str(x).isdigit()}
+        apply_demo_rates = request.form.get("apply_demo_rates") == "1"
+
+        if not selected_ids:
+            flash("Select at least one pending drawing item checkbox to approve.", "error")
+            return redirect(url_for("project_planning", project_id=project.id))
+
+        pending_map = {it.id: it for it in batch.items if it.status == "pending"}
+        targets = [pending_map[iid] for iid in pending_map if iid in selected_ids]
+        if not targets:
+            flash("No eligible pending items were selected in this batch.", "error")
+            return redirect(url_for("project_planning", project_id=project.id))
+
+        approved_count = 0
+        try:
+            for plan_item in targets:
+                pid = plan_item.id
+                desc = (request.form.get(f"desc_{pid}") or plan_item.boq_description).strip()[:200]
+                raw_sec = (request.form.get(f"work_section_{pid}") or plan_item.work_section).strip()
+                work_sec = raw_sec if raw_sec in ALLOWED_WORK_SECTIONS else infer_work_section(
+                    ACTIVITIES.get(plan_item.activity_key, {}).get("category", "General"), desc, "Measured"
+                )
+                rate_raw = (request.form.get(f"rate_{pid}") or "").strip()
+                custom_rate = safe_float(rate_raw if rate_raw != "" else "0", f"{desc} unit rate", min_value=0.0)
+
+                item_form = {}
+                if plan_item.method_field:
+                    mval = (request.form.get(f"method_{pid}") or plan_item.method_value).strip()
+                    item_form[plan_item.method_field] = mval
+                for fspec in json.loads(plan_item.fields_json or "[]"):
+                    fname = fspec["name"]
+                    val_str = request.form.get(f"field_{pid}_{fname}")
+                    if val_str is not None and str(val_str).strip() != "":
+                        item_form[fname] = str(val_str).strip()
+                    elif fspec.get("value") is not None:
+                        item_form[fname] = str(fspec["value"])
+
+                # Build a temporary MultiDict-like wrapper supporting .get and .getlist
+                openings = [
+                    op
+                    for op in json.loads(plan_item.openings_json or "[]")
+                    if op.get("width") is not None and op.get("height") is not None
+                ]
+
+                class _FormAdapter(dict):
+                    def getlist(self, key):
+                        mapping = {
+                            "opening_label[]": [str(op.get("label", "Opening")) for op in openings],
+                            "opening_nos[]": [str(op.get("nos", 1)) for op in openings],
+                            "opening_width[]": [str(op.get("width")) for op in openings],
+                            "opening_height[]": [str(op.get("height")) for op in openings],
+                        }
+                        return mapping.get(key, [])
+
+                calc = _run_activity_from_form(plan_item.activity_key, _FormAdapter(item_form))
+                est = EstimateItem(
+                    project_id=project.id,
+                    description=desc or calc["activity_name"][:200],
+                    category=calc["category"],
+                    work_section=work_sec,
+                    item_type="Measured",
+                    unit=calc["unit"],
+                    measurement_notes=f"Approved drawing plan ({batch.original_filename}, {batch.source_type})"[:250],
+                    quantity=0.0,
+                    rate=custom_rate,
+                    amount=0.0,
+                )
+                db.session.add(est)
+                db.session.flush()
+                for rdict in calc["rows"]:
+                    db.session.add(MeasurementRow(item_id=est.id, **rdict))
+                db.session.flush()
+                sync_item_from_measurement_rows(est)
+
+                demo_default = float(plan_item.demo_unit_rate or 0.0)
+                if apply_demo_rates and plan_item.suggested_template_key and plan_item.suggested_template_key in RATE_TEMPLATES:
+                    ra = apply_rate_template_to_item(est, plan_item.suggested_template_key, rate_source="local")
+                    if custom_rate > 0 and abs(custom_rate - demo_default) > 0.05:
+                        ra.sync_to_boq = False
+                        est.rate = custom_rate
+                        est.amount = round(float(est.quantity or 0.0) * custom_rate, 2)
+                else:
+                    effective_rate = 0.0 if (not apply_demo_rates and abs(custom_rate - demo_default) <= 0.05) else custom_rate
+                    est.rate = effective_rate
+                    est.amount = round(float(est.quantity or 0.0) * effective_rate, 2)
+
+                plan_item.status = "approved"
+                plan_item.linked_item_id = est.id
+                approved_count += 1
+
+            db.session.commit()
+            flash(
+                f"Approved {approved_count} drawing item(s) into Measurement Book & BOQ — Project Plan and Cost Analysis updated.",
+                "success",
+            )
+        except ValueError as exc:
+            db.session.rollback()
+            flash(f"Approval blocked — enter required dimensions first: {exc}", "error")
+        return redirect(url_for("project_planning", project_id=project.id))
+
+    @application.route("/planning-batches/<int:batch_id>/reject", methods=["POST"])
+    @login_required
+    def reject_drawing_plan_batch(batch_id):
+        batch = db.get_or_404(DrawingPlanBatch, batch_id)
+        project = _authorize_project(batch.project)
+        for it in batch.items:
+            if it.status == "pending":
+                it.status = "rejected"
+        db.session.commit()
+        flash(f"Rejected pending takeoff items in '{batch.original_filename}'.", "success")
+        return redirect(url_for("project_planning", project_id=project.id))
+
+    @application.route("/projects/<int:project_id>/planning.pdf")
+    @login_required
+    def export_planning_pdf(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        totals, abstract, aggregated, plan = _compute_planning_context(project, crew_factor=1.0)
+
+        output = BytesIO()
+        doc = SimpleDocTemplate(output, pagesize=landscape(A4), rightMargin=28, leftMargin=28, topMargin=28, bottomMargin=28)
+        styles = getSampleStyleSheet()
+        story = [
+            Paragraph(f"Construction Project Plan & Cost Analysis — {project.name}", styles["Title"]),
+            Paragraph(
+                f"Floors: {project.floors} | Total Area: {totals['total_built_up_area']:.2f} m2 | "
+                f"Duration: {plan['total_duration_weeks']} weeks ({plan['total_duration_days']} days) | "
+                f"Grand Total: INR {totals['grand_total']:,.2f} (INR {totals['cost_per_sqm']:,.2f}/m2)",
+                styles["Normal"],
+            ),
+            Spacer(1, 10),
+            Paragraph("1. Phase-Wise Construction Plan & Cost Allocation", styles["Heading3"]),
+        ]
+        phase_rows = [["Phase", "Items", "Start-End (Day)", "Duration", "Labour Days", "Direct Cost (INR)", "Alloc. Total (INR)", "Share %"]]
+        for p in plan["phases"]:
+            span = f"D{p['start_day']}-D{p['end_day']}" if p["duration_days"] else "-"
+            phase_rows.append(
+                [
+                    Paragraph(p["name"], styles["Normal"]),
+                    str(p["item_count"]),
+                    span,
+                    f"{p['duration_days']}d ({p['duration_weeks']}w)",
+                    f"{p['labour_days']:.1f}",
+                    f"{p['direct_cost']:,.2f}",
+                    f"{p['allocated_total']:,.2f}",
+                    f"{p['pct_share']:.1f}%",
+                ]
+            )
+        t_phase = Table(phase_rows, colWidths=[215, 42, 85, 78, 68, 95, 102, 52], repeatRows=1)
+        t_phase.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#183B56")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
+                ]
+            )
+        )
+        story.extend([t_phase, Spacer(1, 12), Paragraph("2. Key Material & Labour Cost Summary", styles["Heading3"])])
+        res_rows = [["Resource", "Type", "Unit", "Total Qty", "Local Cost (INR)", "SOR Cost (INR)"]]
+        for r in aggregated["resources"][:16]:
+            res_rows.append(
+                [
+                    Paragraph(r["resource_name"], styles["Normal"]),
+                    r["resource_type"],
+                    r["unit"],
+                    f"{r['total_quantity']:,.2f}",
+                    f"{r['local_cost']:,.2f}",
+                    f"{r['sor_cost']:,.2f}",
+                ]
+            )
+        t_res = Table(res_rows, colWidths=[250, 75, 55, 95, 110, 110], repeatRows=1)
+        t_res.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#247BA0")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                    ("FONTSIZE", (0, 0), (-1, -1), 8),
+                    ("ALIGN", (3, 1), (-1, -1), "RIGHT"),
+                ]
+            )
+        )
+        story.append(t_res)
+        doc.build(story)
+        output.seek(0)
+        return send_file(
+            output,
+            as_attachment=True,
+            download_name=f"project_{project.id}_planning_cost_analysis.pdf",
+            mimetype="application/pdf",
+        )
 
     @application.route("/projects/<int:project_id>/assistant")
     @login_required

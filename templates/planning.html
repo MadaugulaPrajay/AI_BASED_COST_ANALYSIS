@@ -1,0 +1,350 @@
+{% extends "base.html" %}
+{% block title %}Project Planning & Drawing Cost Analysis · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">PROJECT PLANNING &amp; DRAWING-TO-COST PIPELINE</p>
+    <h1>{{ project.name }} — Construction Plan &amp; Cost Analysis</h1>
+    <p class="muted">Upload floor plan drawings (<code>PNG / JPG / PDF</code> via Gemini Vision or AutoCAD <code>.dxf</code>), verify extracted dimensions, and generate a phase-wise construction schedule, resource plan, and complete cost analysis.</p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('export_planning_pdf', project_id=project.id) }}">Download Plan &amp; Cost PDF →</a>
+    <a class="button" href="{{ url_for('project_resources', project_id=project.id) }}">Materials &amp; SOR Rates →</a>
+    <a class="button" href="{{ url_for('forecast', project_id=project.id) }}">ML Cost Benchmark →</a>
+  </div>
+</div>
+
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>Engineering Principle:</strong> {{ engineering_warning }}
+</div>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>1. Upload architectural or CAD drawing for planning &amp; takeoff</h2>
+      <p class="muted small">
+        Images &amp; PDFs use Gemini Vision
+        (<span class="badge {{ 'add' if ai_configured else 'deduct' }}">{{ "Gemini Connected · " + ai_model if ai_configured else "API Key Not Set (DXF Still Works Offline)" }}</span>);
+        AutoCAD <code>.dxf</code> files run 100% deterministically offline via <code>ezdxf</code>.
+      </p>
+    </div>
+    <form method="post" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="use_sample_dxf" value="1">
+      <button class="button" type="submit">Load Sample G+2 CAD Drawing →</button>
+    </form>
+  </div>
+
+  <form method="post" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-grid">
+      <label>Drawing file (.png, .jpg, .webp, .pdf, or .dxf)
+        <input type="file" name="drawing_file" accept=".png,.jpg,.jpeg,.webp,.pdf,.dxf" required>
+      </label>
+      <label>Number of floors in drawing (optional)
+        <input type="number" name="floor_hint" min="1" max="200" step="1" value="{{ project.floors }}" placeholder="e.g. 3">
+      </label>
+      <label>Scale / unit hint (for image/PDF drawings)
+        <input name="scale_hint" placeholder="e.g. Dimensions shown in feet & inches, or 1:100 mm">
+      </label>
+      <label>DXF scale override (m per unit, optional)
+        <input type="number" name="scale_to_m" min="0.00001" step="0.0001" placeholder="Leave blank to read DXF $INSUNITS">
+      </label>
+      <label class="full">Scope / drawing notes for takeoff
+        <input name="drawing_notes" placeholder="e.g. G+2 residential villa floor plan with parking; extract walls, slab, footings, doors & windows">
+      </label>
+    </div>
+    <div class="actions">
+      <button class="button primary" type="submit">Read Drawing &amp; Stage Plan Quantities →</button>
+    </div>
+  </form>
+</section>
+
+{% for entry in batches %}
+  {% set batch = entry.batch %}
+  <section class="panel">
+    <div class="section-head" style="margin-top:0">
+      <div>
+        <span class="eyebrow">
+          BATCH #{{ batch.id }} · {{ batch.source_type|upper }} ({{ batch.model_used }}) · {{ batch.original_filename }}
+        </span>
+        <h2>2. Review extracted drawing takeoff before costing</h2>
+      </div>
+      <div class="actions">
+        <span class="badge">{{ entry.pending_count }} Pending · {{ entry.approved_count }} Approved</span>
+        {% if batch.footprint_area_m2 %}
+        <span class="badge add">Detected footprint: {{ "%.2f"|format(batch.footprint_area_m2) }} m²</span>
+        {% endif %}
+        {% if batch.floors_detected %}
+        <span class="badge">{{ batch.floors_detected }} floor(s)</span>
+        {% endif %}
+      </div>
+    </div>
+
+    <p class="small"><strong>Summary:</strong> {{ batch.summary }}</p>
+    {% if batch.scale_note %}
+    <p class="small muted"><strong>Scale Note:</strong> {{ batch.scale_note }}</p>
+    {% endif %}
+    {% if entry.rooms %}
+    <p class="small muted"><strong>Detected Spaces / Rooms:</strong> {{ entry.rooms|join(", ") }}</p>
+    {% endif %}
+
+    {% if entry.missing_info or entry.warnings %}
+    <div class="missing-alert">
+      <strong>Missing Dimensions / Verification Alerts (Complete highlighted fields below before approving):</strong>
+      <ul style="margin:4px 0 0;padding-left:18px">
+        {% for m in entry.missing_info %}<li>{{ m }}</li>{% endfor %}
+        {% for w in entry.warnings %}<li>{{ w }}</li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if entry.pending_count > 0 %}
+    <form method="post" action="{{ url_for('approve_drawing_plan_batch', batch_id=batch.id) }}" class="stack" style="margin-top:12px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="note" style="margin:0">
+        <label class="check-inline">
+          <input type="checkbox" name="apply_demo_rates" value="1" checked data-demo-rates-toggle="1">
+          <span>Pre-fill editable sample Local Market rates (clearly flagged as demonstration defaults until your SOR/local rates are entered)</span>
+        </label>
+      </div>
+
+      {% for ex_wrap in entry["items"] %}
+        {% set ex = ex_wrap.item %}
+        {% if ex.status == 'pending' %}
+        <div class="extract-card">
+          <div class="section-head" style="margin:0 0 8px">
+            <label class="check-inline" style="margin:0">
+              <input type="checkbox" name="approve_item_id[]" value="{{ ex.id }}" checked>
+              <strong>{{ ex_wrap.activity_name }}</strong>
+              <span class="badge">{{ ex.unit }}</span>
+            </label>
+            <span class="badge {{ 'add' if not ex_wrap.missing_inputs else 'provisional' }}">
+              {{ "Ready" if not ex_wrap.missing_inputs else "Needs Missing Dimensions" }}
+            </span>
+          </div>
+
+          {% if ex_wrap.missing_inputs %}
+          <p class="small" style="color:#8e2a23;margin:4px 0 8px">
+            <strong>Required before costing:</strong> {{ ex_wrap.missing_inputs|join(" · ") }}
+          </p>
+          {% endif %}
+
+          <div class="mini-grid">
+            <label style="grid-column:span 2">BOQ Item Description
+              <input name="desc_{{ ex.id }}" value="{{ ex.boq_description }}" required>
+            </label>
+            <label>Work Section
+              <select name="work_section_{{ ex.id }}">
+                {% for ws in work_sections %}
+                <option value="{{ ws }}" {% if ex.work_section == ws %}selected{% endif %}>{{ ws }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Unit Rate (₹) <small class="muted">Demo default: ₹{{ "%.2f"|format(ex.demo_unit_rate) }}</small>
+              <input type="number" name="rate_{{ ex.id }}" min="0" step="0.01" value="{{ '%.2f'|format(ex.demo_unit_rate) }}" data-demo-rate="{{ '%.2f'|format(ex.demo_unit_rate) }}">
+            </label>
+          </div>
+
+          {% if ex.method_field %}
+          <input type="hidden" name="method_{{ ex.id }}" value="{{ ex.method_value }}">
+          {% endif %}
+
+          <div class="mini-grid" style="margin-top:8px">
+            {% for f in ex_wrap.fields %}
+            <label class="{{ 'field-missing' if f.value is none else '' }}">
+              {{ f.label }}{% if f.value is none %} *{% endif %}
+              <input type="number" name="field_{{ ex.id }}_{{ f.name }}" step="0.001" value="{{ f.value if f.value is not none else '' }}" placeholder="{{ 'Enter required value' if f.value is none else '' }}">
+            </label>
+            {% endfor %}
+          </div>
+
+          {% if ex_wrap.openings %}
+          <p class="small muted" style="margin-top:6px">
+            Opening deductions detected:
+            {% for op in ex_wrap.openings %}
+              {{ op.label }} ({{ op.nos }} × {{ op.width or '?' }} × {{ op.height or '?' }} m){% if not loop.last %}, {% endif %}
+            {% endfor %}
+          </p>
+          {% endif %}
+        </div>
+        {% endif %}
+      {% endfor %}
+
+      <div class="actions">
+        <button class="button primary" type="submit">Approve Checked Items &amp; Generate Plan + Cost Analysis →</button>
+        <button class="button danger-outline" type="submit" formaction="{{ url_for('reject_drawing_plan_batch', batch_id=batch.id) }}" formmethod="post" formnovalidate>Reject Pending Batch</button>
+      </div>
+    </form>
+    {% else %}
+    <div class="note" style="margin-top:10px">
+      All items in this batch have been processed ({{ entry.approved_count }} approved into Measurement Book &amp; BOQ).
+    </div>
+    {% endif %}
+  </section>
+{% endfor %}
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>3. Executive Construction Plan &amp; Cost Analysis</h2>
+      <p class="muted small">Calculated directly from verified SQLite BOQ items, Measurement Book quantities, and Rate Analysis labour coefficients.</p>
+    </div>
+    <form method="get" class="actions">
+      <label style="flex-direction:row;align-items:center;gap:8px;margin:0">
+        <span>Crew multiplier:</span>
+        <input type="number" name="crew_factor" min="0.5" max="3.0" step="0.1" value="{{ '%.1f'|format(crew_factor) }}" style="width:82px">
+      </label>
+      <button class="button" type="submit">Recalculate Schedule</button>
+    </form>
+  </div>
+
+  <div class="metrics">
+    <div class="metric">
+      <span>Estimated Project Duration</span>
+      <strong>{{ plan.total_duration_weeks }} weeks</strong>
+      <small>{{ plan.total_duration_days }} working days (6-day week) · {{ plan.active_phase_count }}/4 active phases</small>
+    </div>
+    <div class="metric accent">
+      <span>Verified Grand Total (incl. GST)</span>
+      <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
+      <small>
+        {% if totals.total_built_up_area > 0 %}
+          ₹{{ "{:,.2f}".format(totals.cost_per_sqm) }} / m² ({{ "%.2f"|format(totals.total_built_up_area) }} m²)
+        {% else %}
+          Set built-up area for ₹/m²
+        {% endif %}
+      </small>
+    </div>
+    <div class="metric">
+      <span>Total Labour Requirement</span>
+      <strong>{{ "%.1f"|format(plan.total_labour_days) }} man-days</strong>
+      <small>Direct Materials ₹{{ "{:,.0f}".format(plan.resource_summary.get("local_material_cost", 0)) }} · Labour ₹{{ "{:,.0f}".format(plan.resource_summary.get("local_labour_cost", 0)) }}</small>
+    </div>
+    <div class="metric">
+      <span>ML Benchmark Cross-Check</span>
+      {% if plan.ml_benchmark %}
+      <strong>₹{{ "{:,.2f}".format(plan.ml_benchmark.predicted_total) }}</strong>
+      <small>{{ plan.ml_benchmark.selected_model }} · {{ "%+.1f"|format(plan.ml_benchmark.boq_diff_pct or 0) }}% BOQ variance</small>
+      {% else %}
+      <strong>—</strong>
+      <small>Requires ≥ 10 m² project area</small>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if plan.planning_notes %}
+  <div class="note">
+    <strong>Planning &amp; Cost Diagnostics:</strong>
+    <ul style="margin:4px 0 0;padding-left:18px">
+      {% for n in plan.planning_notes %}<li>{{ n }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  {% if plan.demo_rate_count > 0 %}
+  <div class="ai-warning" style="margin-bottom:14px">
+    <strong>Demonstration Rates Notice:</strong> {{ plan.demo_rate_count }} resource rate(s) currently use sample demonstration placeholders.
+    Update actual local market or official SOR rates in <a href="{{ url_for('project_resources', project_id=project.id) }}">Materials &amp; SOR Rates</a> before tender submission.
+  </div>
+  {% endif %}
+
+  <div class="two-col" style="margin-bottom:18px">
+    <section class="panel">
+      <h3>Phase Execution Gantt Schedule</h3>
+      {% if plan.total_duration_days > 0 %}
+      <div data-chart='{{ plan.chart_gantt_json }}'></div>
+      {% else %}
+      <p class="muted small">Approve drawing items or add BOQ items to generate the construction Gantt chart.</p>
+      {% endif %}
+    </section>
+    <section class="panel">
+      <h3>Cumulative Cost S-Curve (Weekly Cash Flow)</h3>
+      {% if plan.cash_flow_weeks %}
+      <div data-chart='{{ plan.chart_cashflow_json }}'></div>
+      {% else %}
+      <p class="muted small">Cash-flow curve appears once BOQ items and phase durations are calculated.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <h3>4. Phase-Wise Work Breakdown, Schedule &amp; Cost Allocation</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Phase</th>
+          <th class="num">Items</th>
+          <th class="num">Schedule Window</th>
+          <th class="num">Duration</th>
+          <th class="num">Crew/Day</th>
+          <th class="num">Labour Days</th>
+          <th class="num">Direct Cost (₹)</th>
+          <th class="num">Allocated Total (₹)</th>
+          <th class="num">Share %</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in plan.phases %}
+        <tr>
+          <td>
+            <strong>{{ p.name }}</strong>
+            <div class="small muted">{{ p.basis_note }}</div>
+          </td>
+          <td class="num">{{ p.item_count }}</td>
+          <td class="num">{% if p.duration_days > 0 %}Day {{ p.start_day }}–{{ p.end_day }} (W{{ p.start_week }}–W{{ p.end_week }}){% else %}—{% endif %}</td>
+          <td class="num">{{ p.duration_days }}d ({{ p.duration_weeks }}w)</td>
+          <td class="num">{{ "%.1f"|format(p.crew_size) }}</td>
+          <td class="num">{{ "%.1f"|format(p.labour_days) }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(p.direct_cost) }}</td>
+          <td class="num"><strong>₹{{ "{:,.2f}".format(p.allocated_total) }}</strong></td>
+          <td class="num">{{ "%.1f"|format(p.pct_share) }}%</td>
+        </tr>
+        {% endfor %}
+        <tr class="summary-row">
+          <td>Total Project Cost Analysis (Direct + Contingency {{ "%.1f"|format(totals.contingency_pct) }}% + Overhead {{ "%.1f"|format(totals.overhead_pct) }}% + Profit {{ "%.1f"|format(totals.contractor_profit_pct) }}% + GST {{ "%.1f"|format(totals.gst_pct) }}%)</td>
+          <td class="num">{{ project.items|length }}</td>
+          <td class="num">{{ plan.total_duration_weeks }} weeks</td>
+          <td class="num">{{ plan.total_duration_days }}d</td>
+          <td class="num">—</td>
+          <td class="num">{{ "%.1f"|format(plan.total_labour_days) }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(totals.subtotal) }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(totals.grand_total) }}</td>
+          <td class="num">100.0%</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="two-col" style="margin-top:18px">
+    <section class="panel">
+      <h3>5. Phase Cost Split</h3>
+      <div data-chart='{{ plan.chart_phase_cost_json }}'></div>
+    </section>
+    <section class="panel">
+      <h3>6. Aggregated Material &amp; Labour Cost Analysis</h3>
+      {% if aggregated.resources %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Resource</th><th>Type</th><th class="num">Required Qty</th><th class="num">Local Cost (₹)</th><th class="num">SOR Cost (₹)</th></tr></thead>
+          <tbody>
+            {% for r in aggregated.resources[:12] %}
+            <tr>
+              <td>{{ r.resource_name }}</td>
+              <td>{{ r.resource_type }}</td>
+              <td class="num">{{ "{:,.2f}".format(r.total_quantity) }} {{ r.unit }}</td>
+              <td class="num">₹{{ "{:,.2f}".format(r.local_cost) }}</td>
+              <td class="num">₹{{ "{:,.2f}".format(r.sor_cost) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="muted small">Attach rate templates or approve drawing items with sample rates to view cement, steel, brick, sand, and labour quantities.</p>
+      {% endif %}
+    </section>
+  </div>
+</section>
+{% endblock %}

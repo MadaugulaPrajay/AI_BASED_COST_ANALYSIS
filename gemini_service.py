@@ -280,6 +280,13 @@ class BuildingExtractionSchema(BaseModel):
     reasoning: str = Field(default="")
 
 
+class DrawingPlanExtractionSchema(BuildingExtractionSchema):
+    building_footprint_area_m2: Optional[float] = Field(default=None)
+    floors_detected: Optional[int] = Field(default=None)
+    rooms_detected: list[str] = Field(default_factory=list)
+    drawing_scale_note: str = Field(default="")
+
+
 def sanitize_error_message(message: str, api_key: Optional[str] = None) -> str:
     """Ensure raw API keys are never leaked inside error messages or logs."""
     cleaned = str(message or "Unknown error")
@@ -854,6 +861,147 @@ def extract_building_requirements(
                 "summary": parsed.summary,
                 "proposed_items": normalized_items,
                 "information_used": [f"User requirement text ({len(text_in)} chars)"],
+                "assumptions_made": parsed.overall_assumptions,
+                "reasoning": parsed.reasoning,
+                "missing_information_and_uncertainty": parsed.overall_missing_information,
+                "engineering_warning": ENGINEERING_WARNING,
+            },
+        }
+    except Exception as exc:
+        return _map_api_error(exc, cfg)
+
+
+def extract_drawing_for_planning(
+    file_bytes: bytes,
+    mime_type: str,
+    filename: str = "drawing",
+    scale_hint: str = "",
+    floor_hint: str = "",
+    notes: str = "",
+    usage_count_today: int = 0,
+    config: Optional[GeminiConfig] = None,
+    client_factory: Optional[Callable[[str], object]] = None,
+) -> dict:
+    """Read an uploaded architectural/structural drawing image or PDF via Gemini Vision for engineer review."""
+    if not file_bytes:
+        return {
+            "ok": False,
+            "error_code": "EMPTY_FILE",
+            "message": "Drawing file is empty.",
+        }
+
+    cfg = config or load_gemini_config()
+    if not cfg.is_configured:
+        return {
+            "ok": False,
+            "model": cfg.model,
+            "error_code": "MISSING_API_KEY",
+            "message": "GEMINI_API_KEY is missing or still set to a placeholder (set it in local .env or deployment environment variables such as Railway Variables).",
+        }
+
+    if usage_count_today >= cfg.daily_limit:
+        return {
+            "ok": False,
+            "model": cfg.model,
+            "error_code": "USAGE_LIMIT_EXCEEDED",
+            "message": f"Daily Gemini usage limit ({cfg.daily_limit} requests/day) reached.",
+        }
+
+    activity_guide = "\n".join(
+        f"- {k}: method_field='{spec['method_field']}' default='{spec['default_method']}' fields={[f[0] for f in spec['fields']]}"
+        for k, spec in ACTIVITY_FIELD_SCHEMA.items()
+    )
+    system_instruction = (
+        "You are a civil engineering drawing-takeoff assistant reading a floor plan / structural drawing (image or PDF).\n"
+        "CRITICAL ENGINEERING SAFETY RULES:\n"
+        "1. Read ONLY visible dimensions, room labels, grid spans, wall lengths, column counts/sizes, door/window marks, "
+        "and storey labels shown in the drawing or user hints.\n"
+        "2. NEVER invent or silently assume missing 3rd-dimension values (such as slab thickness, wall thickness, storey height, "
+        "footing pad depth, excavation depth, or steel reinforcement ratio). Set unreadable/missing values to null and report "
+        "every missing input explicitly in missing_inputs and overall_missing_information.\n"
+        "3. Cover logical construction phases from substructure to finishes wherever visible in the plan "
+        "(e.g. site_clearance, earthwork_excavation, pcc, rcc_footings, rcc_columns, rcc_beams, rcc_slabs, "
+        "reinforcement, brick_masonry, plastering, flooring, doors_windows, painting).\n"
+        "4. Use ONLY these exact activity_key values and field names:\n"
+        f"{activity_guide}\n"
+        "5. Convert feet/inches or millimetres to metres when explicit units/scale are visible and explain conversions in assumptions.\n"
+        "6. Output strict JSON matching DrawingPlanExtractionSchema."
+    )
+
+    hint_parts = [f"Filename: {filename}"]
+    if floor_hint.strip():
+        hint_parts.append(f"Engineer floor/storeys hint: {floor_hint.strip()}")
+    if scale_hint.strip():
+        hint_parts.append(f"Scale / units hint: {scale_hint.strip()}")
+    if notes.strip():
+        hint_parts.append(f"Engineer notes: {notes.strip()}")
+    prompt_text = (
+        "Inspect this construction drawing and extract structured measurement items for planning & cost analysis.\n"
+        + "\n".join(hint_parts)
+    )
+
+    factory = client_factory or create_gemini_client
+    try:
+        client = factory(cfg.api_key)
+        gen_config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            response_schema=DrawingPlanExtractionSchema,
+            max_output_tokens=cfg.max_output_tokens,
+            temperature=0.1,
+        )
+        contents = [
+            types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+            prompt_text,
+        ]
+        response, active_model = _generate_with_resilience(client, cfg, contents, gen_config)
+        raw_text = _strip_json_fences(getattr(response, "text", None) or "")
+        if not raw_text:
+            return {
+                "ok": False,
+                "model": cfg.model,
+                "error_code": "EMPTY_RESPONSE",
+                "message": "Gemini returned an empty drawing analysis response.",
+            }
+
+        try:
+            parsed = DrawingPlanExtractionSchema.model_validate_json(raw_text)
+        except ValidationError as exc:
+            return {
+                "ok": False,
+                "model": cfg.model,
+                "error_code": "INVALID_AI_RESPONSE",
+                "message": f"AI returned an invalid drawing extraction format: {exc.errors()[0]['msg']}",
+            }
+
+        normalized_items = []
+        for raw_item in parsed.proposed_items:
+            norm = _normalize_extracted_item(raw_item.model_dump())
+            if norm is not None:
+                normalized_items.append(norm)
+
+        if not normalized_items:
+            return {
+                "ok": False,
+                "model": cfg.model,
+                "error_code": "NO_RECOGNIZED_ACTIVITIES",
+                "message": "No construction elements could be extracted from this drawing. Add clearer scale/dimensions or try a higher-resolution floor plan.",
+            }
+
+        return {
+            "ok": True,
+            "model": active_model,
+            "extraction": {
+                "summary": parsed.summary,
+                "building_footprint_area_m2": parsed.building_footprint_area_m2,
+                "floors_detected": parsed.floors_detected,
+                "rooms_detected": parsed.rooms_detected,
+                "drawing_scale_note": parsed.drawing_scale_note,
+                "proposed_items": normalized_items,
+                "information_used": [
+                    f"Uploaded drawing: {filename} ({mime_type}, {len(file_bytes):,} bytes)",
+                    *(hint_parts[1:]),
+                ],
                 "assumptions_made": parsed.overall_assumptions,
                 "reasoning": parsed.reasoning,
                 "missing_information_and_uncertainty": parsed.overall_missing_information,

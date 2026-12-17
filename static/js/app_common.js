@@ -47,5 +47,16 @@
       sel.addEventListener("change", toggleCustom);
       toggleCustom();
     }
+
+    // Demo rate toggle on planning.html batch review forms
+    document.querySelectorAll("input[data-demo-rates-toggle]").forEach(function (chk) {
+      chk.addEventListener("change", function () {
+        var form = chk.closest("form");
+        if (!form) return;
+        form.querySelectorAll("input[data-demo-rate]").forEach(function (rateInput) {
+          rateInput.value = chk.checked ? rateInput.getAttribute("data-demo-rate") : "0.00";
+        });
+      });
+    });
   });
 })();
