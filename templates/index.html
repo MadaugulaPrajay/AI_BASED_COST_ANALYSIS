@@ -2,7 +2,17 @@
 {% block title %}Projects · BuildCost{% endblock %}
 {% block content %}
 {% if current_user %}
-{% if unused_recovery_codes == 0 %}
+{% if generated_codes %}
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>Save Your 6 One-Time Emergency Recovery Codes Now (Shown Once Only):</strong>
+  <p class="small" style="margin:6px 0">If you ever forget your password, use any one of these codes on <em>Forgot Password</em> (works offline &amp; on Railway without email):</p>
+  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px">
+    {% for code in generated_codes %}
+    <code style="background:white;border:1px solid #d5c197;border-radius:6px;padding:7px;text-align:center;font-weight:700;font-size:13px">{{ code }}</code>
+    {% endfor %}
+  </div>
+</div>
+{% elif unused_recovery_codes == 0 %}
 <div class="ai-warning" style="margin-bottom:14px">
   <strong>Security Check Recommendation:</strong> You have <strong>0</strong> emergency recovery backup codes saved.
   <a class="link" href="{{ url_for('change_password') }}">Generate 6 one-time recovery codes now →</a> so you never lose access if you forget your password.

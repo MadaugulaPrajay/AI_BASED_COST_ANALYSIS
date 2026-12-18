@@ -1493,6 +1493,13 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     # ---------- AUTHENTICATION, SINGLE-ADMIN SETUP & RBAC ----------
 
+    def _replace_user_recovery_codes(user: User) -> list[str]:
+        UserRecoveryCode.query.filter_by(user_id=user.id).delete()
+        raw_codes = generate_recovery_codes()
+        for raw_code in raw_codes:
+            db.session.add(UserRecoveryCode(user_id=user.id, code_hash=hash_recovery_code(raw_code)))
+        return raw_codes
+
     @application.route("/setup-admin", methods=["GET", "POST"])
     def setup_admin():
         if User.query.filter_by(role="admin").count() > 0:
@@ -1540,15 +1547,17 @@ def create_app(test_config: dict | None = None) -> Flask:
                 db.session.flush()
                 # Claim any legacy unowned projects cleanly for the single admin
                 Project.query.filter(Project.owner_id.is_(None)).update({"owner_id": admin.id})
+                raw_codes = _replace_user_recovery_codes(admin)
                 db.session.commit()
 
                 session.clear()
                 session["user_id"] = admin.id
                 session["user_role"] = admin.role
+                session["_new_recovery_codes"] = raw_codes
                 session.permanent = True
                 sec_logger.info("ADMIN_SETUP_COMPLETED admin_id=%s ip=%s", admin.id, ip_addr)
                 _log_audit("ADMIN_SETUP_COMPLETED", "Single Administrator configured and setup locked", actor=admin)
-                flash(f"Administrator account '{admin.username}' configured. One-time setup is now locked.", "success")
+                flash(f"Administrator account '{admin.username}' configured. Save your 6 emergency recovery codes shown below!", "success")
                 return redirect(url_for("index"))
             except ValueError as exc:
                 db.session.rollback()
@@ -1595,15 +1604,18 @@ def create_app(test_config: dict | None = None) -> Flask:
                     is_active=True,
                 )
                 db.session.add(user)
+                db.session.flush()
+                raw_codes = _replace_user_recovery_codes(user)
                 db.session.commit()
 
                 session.clear()
                 session["user_id"] = user.id
                 session["user_role"] = user.role
+                session["_new_recovery_codes"] = raw_codes
                 session.permanent = True
                 sec_logger.info("USER_REGISTERED user_id=%s ip=%s", user.id, ip_addr)
                 _log_audit("USER_REGISTERED", f"New user registered: {user.username}", actor=user)
-                flash(f"Account created! Welcome, {user.username}.", "success")
+                flash(f"Account created! Welcome, {user.username}. Save your 6 emergency recovery codes below!", "success")
                 return redirect(url_for("index"))
             except ValueError as exc:
                 db.session.rollback()
@@ -1768,10 +1780,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("Enter your current password to generate new emergency recovery codes.", "error")
             return redirect(url_for("change_password"))
 
-        UserRecoveryCode.query.filter_by(user_id=user.id).delete()
-        raw_codes = generate_recovery_codes()
-        for raw_code in raw_codes:
-            db.session.add(UserRecoveryCode(user_id=user.id, code_hash=hash_recovery_code(raw_code)))
+        raw_codes = _replace_user_recovery_codes(user)
         db.session.commit()
 
         session["_new_recovery_codes"] = raw_codes
@@ -1809,6 +1818,20 @@ def create_app(test_config: dict | None = None) -> Flask:
                     "error",
                 )
                 return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 429
+
+            if mode == "admin_request":
+                user = _find_user_by_identifier(identifier)
+                if user is not None and user.is_active:
+                    _log_audit(
+                        "PASSWORD_RESET_REQUESTED",
+                        f"User requested 15-minute reset verification from Admin (id=#{user.id})",
+                        actor=user,
+                    )
+                flash(
+                    "If an active account matches that username or email, your reset verification request has been recorded for the Single Administrator.",
+                    "success",
+                )
+                return redirect(url_for("forgot_password"))
 
             if mode == "email":
                 user = _find_user_by_identifier(identifier)
@@ -1971,12 +1994,20 @@ def create_app(test_config: dict | None = None) -> Flask:
         projects = Project.query.order_by(Project.id.desc()).all()
         security_events = SecurityEvent.query.order_by(SecurityEvent.id.desc()).limit(50).all()
         issued_reset = session.pop("_admin_issued_reset", None)
+        reset_requests = (
+            SecurityEvent.query.filter_by(event_type="PASSWORD_RESET_REQUESTED")
+            .order_by(SecurityEvent.id.desc())
+            .limit(10)
+            .all()
+        )
         return render_template(
             "admin_users.html",
             users=users,
             projects=projects,
             security_events=security_events,
             issued_reset=issued_reset,
+            smtp_enabled=is_smtp_configured(),
+            reset_requests=reset_requests,
         )
 
     @application.route("/admin/users/<int:user_id>/reset-token", methods=["POST"])
@@ -2092,12 +2123,14 @@ def create_app(test_config: dict | None = None) -> Flask:
             {"project": project, "totals": project_totals(project)} for project in projects
         ]
         unused_recovery_codes = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).count()
+        generated_codes = session.pop("_new_recovery_codes", None)
         return render_template(
             "index.html",
             project_cards=project_cards,
             demo_project=None,
             demo_totals=None,
             unused_recovery_codes=unused_recovery_codes,
+            generated_codes=generated_codes,
         )
 
     @application.route("/assistant")

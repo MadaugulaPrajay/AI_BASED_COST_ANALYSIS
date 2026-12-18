@@ -7,6 +7,31 @@
 <p class="muted">Manage registered user accounts and review projects across all engineers. Strictly one Administrator account is permitted.</p>
 
 <section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>Email Recovery Delivery Status</h2>
+      <p class="small muted">Controls whether <code>/forgot-password</code> can email 6-digit OTPs &amp; 15-minute reset links to users' inboxes.</p>
+    </div>
+    <span class="badge {{ 'add' if smtp_enabled else 'provisional' }}">{{ 'Active' if smtp_enabled else 'Not Configured Yet' }}</span>
+  </div>
+  {% if not smtp_enabled %}
+  <p class="small muted">
+    To activate automatic emails on Railway Free/Hobby plans (where outbound SMTP ports are blocked), add <code>BREVO_API_KEY</code> + <code>EMAIL_FROM</code> (or <code>RESEND_API_KEY</code>) in Railway <em>Variables</em>. Locally, you may also use <code>SMTP_HOST=smtp.gmail.com</code> with a 16-character Google App Password.
+  </p>
+  {% endif %}
+  {% if reset_requests %}
+  <div class="note" style="margin-top:10px">
+    <strong>Recent User Reset Verification Requests:</strong>
+    <ul style="margin:4px 0 0;padding-left:18px">
+      {% for req in reset_requests[:5] %}
+      <li><strong>{{ req.actor_username or 'Unknown' }}</strong> at {{ req.created_at.strftime('%Y-%m-%d %H:%M UTC') if req.created_at else '' }} — use <em>Issue 15-Min Reset Link</em> in the table below after verifying the user.</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
   <h2>Registered Accounts ({{ users|length }})</h2>
   {% if issued_reset %}
   <div class="ai-warning" style="margin:12px 0">

@@ -109,7 +109,7 @@ The application currently accepts `.xlsx` files only.
 ├── data/                    # Normative residential cost benchmark CSV
 ├── templates/               # Jinja2 HTML views
 ├── static/                  # CSS, CSP-safe JS (including SVG charts), sample Excel template
-├── tests/                   # Pytest verification suite (59 tests covering Stages 1–8, Planning & Security/Recovery)
+├── tests/                   # Pytest verification suite (62 tests covering Stages 1–8, Planning & Security/Recovery)
 ├── .env.example             # Environment variable template (copy to .env)
 ├── .gitignore               # Excludes .env, .venv, construction.db, uploads/*
 └── requirements.txt

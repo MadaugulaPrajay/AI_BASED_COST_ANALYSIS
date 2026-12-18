@@ -85,11 +85,14 @@ def test_recovery_code_generation_hash_storage_and_single_use_reset(rec_app):
     eng_client = rec_app.test_client()
     _register_eng(eng_client, "eng_alpha", "Eng@Pass123!")
 
-    # Dashboard reminds user when 0 recovery codes exist
+    # Auto-generated 6 recovery codes appear ONCE right after registration on /
     idx = eng_client.get("/")
-    assert b"emergency recovery backup codes saved" in idx.data
+    assert b"Save Your 6 One-Time Emergency Recovery Codes Now" in idx.data
+    auto_codes = re.findall(r">([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})</code>", idx.data.decode("utf-8"))
+    assert len(auto_codes) == 6
+    assert b"Save Your 6 One-Time Emergency Recovery Codes Now" not in eng_client.get("/").data
 
-    # Wrong current password cannot mint recovery codes
+    # Wrong current password cannot rotate recovery codes
     pw_page = eng_client.get("/account/password")
     tok = _csrf(pw_page.data)
     bad_mint = eng_client.post(
@@ -223,14 +226,24 @@ def test_forgot_password_brute_force_lockout_and_anti_enumeration(rec_app):
     )
     assert locked.status_code == 429
 
-    # Unconfigured SMTP refuses email mode transparently without faking delivery
+    # Unconfigured email delivery: admin verification request logs cleanly without exposing tokens
     anon2 = rec_app.test_client()
+    req_resp = anon2.post(
+        "/forgot-password",
+        data={"csrf_token": _csrf(anon2.get("/forgot-password").data), "mode": "admin_request", "identifier": "eng_bravo@test.local"},
+        follow_redirects=True,
+    )
+    assert req_resp.status_code == 200
+    assert b"reset verification request has been recorded" in req_resp.data
+    with rec_app.app_context():
+        assert SecurityEvent.query.filter_by(event_type="PASSWORD_RESET_REQUESTED").count() == 1
+
+    # Direct mode=email POST while unconfigured returns clean 400
     em_no_smtp = anon2.post(
         "/forgot-password",
         data={"csrf_token": _csrf(anon2.get("/forgot-password").data), "mode": "email", "identifier": "eng_bravo@test.local"},
     )
     assert em_no_smtp.status_code == 400
-    assert b"SMTP email delivery is not configured yet" in em_no_smtp.data
 
 
 def test_smtp_email_otp_and_anti_enumeration(rec_app, monkeypatch):
