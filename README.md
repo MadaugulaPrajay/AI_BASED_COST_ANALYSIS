@@ -27,7 +27,7 @@ A Flask + SQLite web application for civil engineering quantity takeoff, IS 1200
    ```powershell
    copy .env.example .env
    ```
-   Edit `.env` and replace `your_gemini_api_key_here` with your real API key (`.env` is gitignored and never committed).
+   Edit `.env` and replace `your_gemini_api_key_here` with your real API key (`.env` is gitignored and never committed). To enable email OTPs and reset links locally, optionally configure `BREVO_API_KEY` + `EMAIL_FROM`, `RESEND_API_KEY`, or `SMTP_*` as documented in `.env.example`.
 5. Start the application:
    ```powershell
    python app.py
@@ -80,7 +80,7 @@ The application currently accepts `.xlsx` files only.
   - Displays ±1.96×RMSE uncertainty bounds, feature factor impacts, cement/steel price what-if sensitivity, and side-by-side comparison against the project's verified Python BOQ grand total.
 - **Security Layer (`security.py`, `/setup-admin`, `/login`, `/register`, `/account/password`, `/admin/users`, `/demo`):**
   - **Single-Admin One-Time Setup (`/setup-admin`):** Zero hardcoded admin passwords. Visit `/setup-admin` once on first deployment to create the single Administrator account (`role='admin'`); setup permanently locks (`403`) once configured and assigns orphaned legacy projects to the Admin.
-  - **Authentication, Password Change, Recovery & RBAC:** Werkzeug PBKDF2-SHA256 password hashing, login/registration/logout, `/account/password` with session refresh, **OWASP-aligned Password Recovery** (`/forgot-password`, `/reset-password/<token>`) supporting 6 PBKDF2-hashed single-use backup recovery codes, Admin-issued 15-minute SHA-256 single-use reset links for standard users (`/admin/users/<id>/reset-token`), optional `SMTP_HOST` reset emails, and host-only CLI `flask --app app reset-password <username>`, plus project ownership enforcement across every endpoint (`403` against cross-user IDOR).
+  - **Authentication, Password Change, Recovery & RBAC:** Werkzeug PBKDF2-SHA256 password hashing, login/registration/logout, `/account/password` with session refresh, **OWASP-aligned Password Recovery** (`/forgot-password`, `/reset-password/<token>`) supporting auto-minted 6 PBKDF2-hashed single-use backup recovery codes, 6-digit email OTPs & 15-minute reset links over HTTPS (`BREVO_API_KEY` / `RESEND_API_KEY` + `EMAIL_FROM`) or local `SMTP_HOST`, user reset verification requests (`mode="admin_request"`) queued in `/admin/users`, Admin-issued 15-minute SHA-256 single-use reset links (`/admin/users/<id>/reset-token`), and host-only CLI `flask --app app reset-password <username>`, plus project ownership enforcement across every endpoint (`403` against cross-user IDOR).
   - **Public Read-Only Demo (`/demo`):** Allows unauthenticated visitors to view the demo estimate without exposing live Gemini AI execution, while clearly indicating that AI features unlock after signing in.
   - **Session, CSRF, Brute-Force, Audit Log & Upload Defense:** Global `Flask-WTF` CSRF tokens on all POST forms and AJAX JSON calls, `HttpOnly`/`SameSite=Lax`/`Secure` (HTTPS) session cookies with 60-min expiration and `session.clear()` fixation defense, SQLite-backed `LoginAttempt` lockout, SQLite `RateLimitBucket` throttling, `SecurityEvent` audit log, strict `script-src 'self'` CSP + HTTP security headers, `.xlsx` ZIP magic-byte + row-cap validation, `.dxf` content/entity limits, Excel formula-injection neutralization, and secret-redacting logs.
 - **Stage 7 — Viva Analytics & Verification Audit (`verification_engine.py`, `static/js/charts.js`, `/projects/<id>/verification`):**
