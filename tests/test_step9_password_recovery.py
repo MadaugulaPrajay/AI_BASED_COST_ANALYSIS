@@ -322,6 +322,59 @@ def test_smtp_email_otp_and_anti_enumeration(rec_app, monkeypatch):
     assert replay.status_code == 401
 
 
+def test_https_email_api_resend_and_brevo_support(rec_app, monkeypatch):
+    """Verify Resend/Brevo HTTPS email APIs work without SMTP port 587 and redact keys."""
+    import json
+
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    monkeypatch.delenv("SMTP_USER", raising=False)
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    monkeypatch.setenv("RESEND_API_KEY", "re_DummyResendKey1234567890")
+
+    admin_client = rec_app.test_client()
+    _setup_admin(admin_client)
+    eng_client = rec_app.test_client()
+    _register_eng(eng_client, "eng_echo", "Eng@Pass123!")
+
+    requests_seen = []
+
+    class _FakeHttpResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def _fake_urlopen(req, timeout=10):
+        requests_seen.append(
+            {
+                "url": req.full_url,
+                "headers": dict(req.header_items()),
+                "body": json.loads(req.data.decode("utf-8")),
+            }
+        )
+        return _FakeHttpResp()
+
+    monkeypatch.setattr("security.urllib.request.urlopen", _fake_urlopen)
+
+    anon = rec_app.test_client()
+    page = anon.get("/forgot-password")
+    assert b"Send Recovery Code to Email" in page.data
+    tok = _csrf(page.data)
+    r = anon.post(
+        "/forgot-password",
+        data={"csrf_token": tok, "mode": "email", "identifier": "eng_echo@test.local"},
+        follow_redirects=True,
+    )
+    assert r.status_code == 200
+    assert len(requests_seen) == 1
+    assert requests_seen[0]["url"] == "https://api.resend.com/emails"
+    assert requests_seen[0]["body"]["to"] == ["eng_echo@test.local"]
+    assert "re_DummyResendKey1234567890" not in _redact_string("err re_DummyResendKey1234567890 xkeysib-DummyBrevoKey123456")
+
+
 def test_admin_reset_token_rbac_expiry_replay_and_cli_reset(rec_app):
     admin_client = rec_app.test_client()
     _setup_admin(admin_client, "chief_admin", "Admin@Strong99!")

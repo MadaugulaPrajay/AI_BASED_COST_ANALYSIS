@@ -12,6 +12,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import secrets
 import smtplib
 from threading import Lock
 import time
+import urllib.request
 
 from flask import request
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -79,13 +81,19 @@ def resolve_secret_key(data_dir: Path, testing: bool = False) -> str:
 
 def _redact_string(text: str) -> str:
     msg = str(text or "")
-    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
-    if api_key and api_key in msg:
-        msg = msg.replace(api_key, "[REDACTED_API_KEY]")
-    secret_key = (os.environ.get("SECRET_KEY") or "").strip()
-    if secret_key and len(secret_key) >= 8 and secret_key in msg:
-        msg = msg.replace(secret_key, "[REDACTED_SECRET]")
+    for env_name, tag in (
+        ("GEMINI_API_KEY", "[REDACTED_API_KEY]"),
+        ("RESEND_API_KEY", "[REDACTED_EMAIL_KEY]"),
+        ("BREVO_API_KEY", "[REDACTED_EMAIL_KEY]"),
+        ("SMTP_PASSWORD", "[REDACTED_PASSWORD]"),
+        ("SECRET_KEY", "[REDACTED_SECRET]"),
+    ):
+        val = (os.environ.get(env_name) or "").strip()
+        if val and len(val) >= 6 and val in msg:
+            msg = msg.replace(val, tag)
     msg = re.sub(r"AIza[0-9A-Za-z_-]{15,}", "[REDACTED_API_KEY]", msg)
+    msg = re.sub(r"\bre_[0-9A-Za-z_]{12,}", "[REDACTED_EMAIL_KEY]", msg)
+    msg = re.sub(r"\bxkeysib-[0-9A-Za-z_-]{12,}", "[REDACTED_EMAIL_KEY]", msg)
     msg = re.sub(
         r"(?i)(password|passwd|secret_key|api_key|token|recovery_code|reset_token)\s*=\s*([^\s,;]+)",
         r"\1=[REDACTED]",
@@ -211,31 +219,21 @@ def hash_email_otp(user_id: int, raw_otp: str) -> str:
 
 
 def is_smtp_configured() -> bool:
-    return bool((os.environ.get("SMTP_HOST") or "").strip())
-
-
-def send_password_reset_email(to_email: str, username: str, reset_url: str, otp_code: str | None = None) -> bool:
-    """Send a 6-digit recovery code and 15-minute reset link when SMTP_* env vars are configured."""
+    """Return True when HTTPS email delivery (Resend/Brevo) or valid SMTP settings are configured."""
+    if (os.environ.get("RESEND_API_KEY") or "").strip() or (os.environ.get("BREVO_API_KEY") or "").strip():
+        return True
     host = (os.environ.get("SMTP_HOST") or "").strip()
     if not host:
         return False
-    port = int((os.environ.get("SMTP_PORT") or "587").strip() or "587")
     smtp_user = (os.environ.get("SMTP_USER") or "").strip()
-    smtp_pass = os.environ.get("SMTP_PASSWORD") or ""
-    from_addr = (os.environ.get("SMTP_FROM") or smtp_user or "no-reply@buildcost.local").strip()
-    use_tls = (os.environ.get("SMTP_USE_TLS") or "1").strip().lower() not in ("0", "false", "no")
+    smtp_pass = (os.environ.get("SMTP_PASSWORD") or "").strip()
+    return (not smtp_user) or bool(smtp_pass)
 
-    otp_block = (
-        f"One-time 6-digit recovery code (valid 15 minutes): {otp_code}\n\n"
-        if otp_code
-        else ""
-    )
 
-    msg = EmailMessage()
-    msg["Subject"] = "BuildCost Password Recovery Code & Reset Link (Valid 15 Minutes)"
-    msg["From"] = from_addr
-    msg["To"] = to_email
-    msg.set_content(
+def _format_reset_email_body(username: str, reset_url: str, otp_code: str | None = None) -> tuple[str, str]:
+    otp_block = f"One-time 6-digit recovery code (valid 15 minutes): {otp_code}\n\n" if otp_code else ""
+    subject = "BuildCost Password Recovery Code & Reset Link (Valid 15 Minutes)"
+    body = (
         f"Hello {username},\n\n"
         "A password recovery request was submitted for your BuildCost Construction Estimation account.\n\n"
         f"{otp_block}"
@@ -243,6 +241,64 @@ def send_password_reset_email(to_email: str, username: str, reset_url: str, otp_
         f"{reset_url}\n\n"
         "If you did not request this recovery, you can safely ignore this message.\n"
     )
+    return subject, body
+
+
+def send_password_reset_email(to_email: str, username: str, reset_url: str, otp_code: str | None = None) -> bool:
+    """Send a 6-digit recovery code and 15-minute reset link via Resend, Brevo HTTPS API, or SMTP."""
+    subject, body = _format_reset_email_body(username, reset_url, otp_code=otp_code)
+
+    resend_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    if resend_key:
+        from_addr = (os.environ.get("EMAIL_FROM") or os.environ.get("SMTP_FROM") or "BuildCost <onboarding@resend.dev>").strip()
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps({"from": from_addr, "to": [to_email], "subject": subject, "text": body}).encode("utf-8"),
+            headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if not (200 <= resp.status < 300):
+                raise RuntimeError(f"Resend API failed with status {resp.status}")
+        return True
+
+    brevo_key = (os.environ.get("BREVO_API_KEY") or "").strip()
+    if brevo_key:
+        sender_email = (os.environ.get("EMAIL_FROM") or os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER") or "").strip()
+        if not sender_email:
+            raise ValueError("EMAIL_FROM or SMTP_FROM must be set when using BREVO_API_KEY.")
+        req = urllib.request.Request(
+            "https://api.brevo.com/v3/smtp/email",
+            data=json.dumps(
+                {
+                    "sender": {"name": "BuildCost", "email": sender_email},
+                    "to": [{"email": to_email, "name": username}],
+                    "subject": subject,
+                    "textContent": body,
+                }
+            ).encode("utf-8"),
+            headers={"api-key": brevo_key, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if not (200 <= resp.status < 300):
+                raise RuntimeError(f"Brevo API failed with status {resp.status}")
+        return True
+
+    host = (os.environ.get("SMTP_HOST") or "").strip()
+    if not host:
+        return False
+    port = int((os.environ.get("SMTP_PORT") or "587").strip() or "587")
+    smtp_user = (os.environ.get("SMTP_USER") or "").strip()
+    smtp_pass = os.environ.get("SMTP_PASSWORD") or ""
+    from_addr = (os.environ.get("EMAIL_FROM") or os.environ.get("SMTP_FROM") or smtp_user or "no-reply@buildcost.local").strip()
+    use_tls = (os.environ.get("SMTP_USE_TLS") or "1").strip().lower() not in ("0", "false", "no")
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = from_addr
+    msg["To"] = to_email
+    msg.set_content(body)
     with smtplib.SMTP(host, port, timeout=10) as client:
         if use_tls:
             client.starttls()
