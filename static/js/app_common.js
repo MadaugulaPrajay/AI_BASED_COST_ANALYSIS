@@ -87,10 +87,35 @@
       });
     });
 
-    // Live Security Check indicator on forgot_password.html
+    // Live Security Check & Enter-key routing on unified forgot_password.html
+    var recForm = document.getElementById("recovery-unified-form");
+    var recIdent = document.getElementById("recovery-identifier");
+    var recSendBtn = document.getElementById("send-code-btn");
+    var recVerifyBtn = document.getElementById("verify-reset-btn");
+    var recCode = document.getElementById("recovery-code");
     var recNewPw = document.getElementById("recovery-new-pw");
     var recConfPw = document.getElementById("recovery-confirm-pw");
     var recList = document.getElementById("recovery-pw-checklist");
+    if (recForm && recIdent && recSendBtn) {
+      recSendBtn.addEventListener("click", function (e) {
+        if (!recIdent.value.trim()) {
+          e.preventDefault();
+          recIdent.focus();
+          recIdent.reportValidity();
+        }
+      });
+      if (recVerifyBtn) {
+        [recCode, recNewPw, recConfPw].forEach(function (el) {
+          if (!el) return;
+          el.addEventListener("keydown", function (e) {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              recVerifyBtn.click();
+            }
+          });
+        });
+      }
+    }
     if (recNewPw && recConfPw && recList) {
       var updatePwChecklist = function () {
         var pw = recNewPw.value || "";

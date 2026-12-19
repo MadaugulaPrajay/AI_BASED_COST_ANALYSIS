@@ -122,6 +122,11 @@ th{background:#f5f8fa;color:#536878;font-size:11px;text-transform:uppercase;lett
 .code-grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
 .code-pill{display:block;background:white;border:1px solid #d5c197;border-radius:6px;padding:8px;text-align:center;font-weight:700;font-size:13px;letter-spacing:.3px}
 
+.recovery-wrap{max-width:780px;margin:0 auto}
+.recovery-section{display:flex;flex-direction:column;gap:10px}
+.recovery-step-tag{font-size:10px;font-weight:800;letter-spacing:1.3px;color:var(--navy);text-transform:uppercase}
+.hr-line{border:none;border-top:1px solid var(--line);margin:6px 0}
+
 .recovery-steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:14px 0 4px}
 .recovery-step{background:white;border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
 .recovery-step span{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:999px;background:#e7f1f6;color:var(--navy);font-size:11px;font-weight:800;margin-bottom:4px}

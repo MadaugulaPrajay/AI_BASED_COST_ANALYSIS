@@ -294,10 +294,19 @@ def test_smtp_email_otp_and_anti_enumeration(rec_app, monkeypatch):
     anon = rec_app.test_client()
     fp_init = anon.get("/forgot-password")
     assert fp_init.status_code == 200
-    assert fp_init.data.index(b"STEP 1") < fp_init.data.index(b"STEP 2")
+    assert fp_init.data.count(b'name="identifier"') == 1
+    assert fp_init.data.index(b"STEPS 1 &amp; 2") < fp_init.data.index(b"STEPS 3, 4 &amp; 5")
     for label in [b"Enter Email", b"Send Code", b"Enter Code", b"Security Check", b"Final Verification"]:
         assert label in fp_init.data
     tok = _csrf(fp_init.data)
+
+    # Empty identifier rejected cleanly before hitting email relay
+    r_blank = anon.post(
+        "/forgot-password",
+        data={"csrf_token": tok, "mode": "email", "identifier": "   "},
+    )
+    assert r_blank.status_code == 400
+    assert b"Please enter your registered email or username first" in r_blank.data
 
     # Unknown email shows uniform notice and sends nothing
     r_unknown = anon.post(

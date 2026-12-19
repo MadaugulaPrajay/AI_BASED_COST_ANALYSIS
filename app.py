@@ -1819,6 +1819,10 @@ def create_app(test_config: dict | None = None) -> Flask:
                 )
                 return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 429
 
+            if mode in ("admin_request", "email") and not identifier:
+                flash("Please enter your registered email or username first.", "error")
+                return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 400
+
             if mode == "admin_request":
                 user = _find_user_by_identifier(identifier)
                 if user is not None and user.is_active:
