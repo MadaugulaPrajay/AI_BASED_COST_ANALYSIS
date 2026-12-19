@@ -1,5 +1,33 @@
 (function () {
   document.addEventListener("DOMContentLoaded", function () {
+    // Responsive navigation drawer toggle (CSP-safe)
+    var navToggle = document.getElementById("nav-toggle");
+    var mainNav = document.getElementById("main-nav");
+    if (navToggle && mainNav) {
+      var closeNav = function () {
+        mainNav.classList.remove("is-open");
+        navToggle.setAttribute("aria-expanded", "false");
+      };
+      navToggle.addEventListener("click", function () {
+        var expanded = mainNav.classList.toggle("is-open");
+        navToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+      });
+      mainNav.querySelectorAll("a").forEach(function (link) {
+        link.addEventListener("click", closeNav);
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && mainNav.classList.contains("is-open")) {
+          closeNav();
+          navToggle.focus();
+        }
+      });
+      window.addEventListener("resize", function () {
+        if (window.innerWidth > 920 && mainNav.classList.contains("is-open")) {
+          closeNav();
+        }
+      });
+    }
+
     // Generic confirm prompt for destructive POST forms (avoids inline onsubmit)
     document.querySelectorAll("form[data-confirm]").forEach(function (form) {
       form.addEventListener("submit", function (e) {
@@ -58,5 +86,30 @@
         });
       });
     });
+
+    // Live Security Check indicator on forgot_password.html
+    var recNewPw = document.getElementById("recovery-new-pw");
+    var recConfPw = document.getElementById("recovery-confirm-pw");
+    var recList = document.getElementById("recovery-pw-checklist");
+    if (recNewPw && recConfPw && recList) {
+      var updatePwChecklist = function () {
+        var pw = recNewPw.value || "";
+        var conf = recConfPw.value || "";
+        var rules = {
+          len: pw.length >= 8,
+          case: /[A-Z]/.test(pw) && /[a-z]/.test(pw),
+          digit: /[0-9]/.test(pw),
+          special: /[^A-Za-z0-9]/.test(pw),
+          match: pw.length > 0 && pw === conf,
+        };
+        Object.keys(rules).forEach(function (key) {
+          var item = recList.querySelector('[data-rule="' + key + '"]');
+          if (item) item.classList.toggle("is-met", rules[key]);
+        });
+      };
+      recNewPw.addEventListener("input", updatePwChecklist);
+      recConfPw.addEventListener("input", updatePwChecklist);
+      updatePwChecklist();
+    }
   });
 })();

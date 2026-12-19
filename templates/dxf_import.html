@@ -84,7 +84,7 @@
         <form method="post" action="{{ url_for('approve_dxf_item', dxf_item_id=ex.id) }}" class="stack" style="margin-top:10px">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="mini-grid">
-            <label style="grid-column:span 2">BOQ description
+            <label class="span-2">BOQ description
               <input name="boq_description" value="{{ ex.suggested_description }} (from {{ ex.layer_name }})" required>
             </label>
             <label>Work section

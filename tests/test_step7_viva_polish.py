@@ -185,3 +185,59 @@ def test_sqlite_rate_limit_bucket_throttles_registration(viva_app):
         },
     )
     assert throttled.status_code == 429
+
+
+def test_responsive_layout_and_mobile_navigation_assets(viva_app):
+    c = _setup_and_login_admin(viva_app)
+    tok = _csrf(c.get("/").data)
+    assert c.post("/projects/demo", data={"csrf_token": tok}, follow_redirects=True).status_code == 200
+    with viva_app.app_context():
+        pid = Project.query.first().id
+
+    anon = viva_app.test_client()
+    for path in ["/login", "/register", "/forgot-password", "/demo"]:
+        resp = anon.get(path)
+        assert resp.status_code == 200, path
+        assert b'name="viewport" content="width=device-width, initial-scale=1"' in resp.data
+        assert b'id="nav-toggle"' in resp.data
+        assert b'id="main-nav"' in resp.data
+        assert b"grid-column:span 2" not in resp.data
+
+    for path in [
+        "/",
+        "/account/password",
+        "/admin/users",
+        f"/projects/{pid}",
+        f"/projects/{pid}/estimator",
+        f"/projects/{pid}/resources",
+        f"/projects/{pid}/planning",
+        f"/projects/{pid}/dxf",
+        f"/projects/{pid}/bbs",
+    ]:
+        resp = c.get(path)
+        assert resp.status_code == 200, path
+        assert b'name="viewport" content="width=device-width, initial-scale=1"' in resp.data
+        assert b'id="nav-toggle"' in resp.data
+        assert b'id="main-nav"' in resp.data
+        assert b"grid-column:span 2" not in resp.data
+
+    css_resp = c.get("/static/css/style.css")
+    assert css_resp.status_code == 200
+    for marker in [
+        b"@media(max-width:980px)",
+        b"@media(max-width:920px)",
+        b"@media(max-width:760px)",
+        b"@media(max-width:480px)",
+        b".nav-toggle",
+        b".main-nav.is-open",
+        b".span-2",
+        b".code-grid-2",
+        b".code-grid-3",
+        b".table-wrap",
+    ]:
+        assert marker in css_resp.data
+
+    js_resp = c.get("/static/js/app_common.js")
+    assert js_resp.status_code == 200
+    assert b"nav-toggle" in js_resp.data
+    assert b"main-nav" in js_resp.data

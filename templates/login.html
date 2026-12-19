@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Sign In · BuildCost{% endblock %}
 {% block content %}
-<section class="panel" style="max-width:480px;margin:28px auto">
+<section class="panel auth-card" style="max-width:480px;margin:28px auto">
   <p class="eyebrow">AUTHENTICATION · PROTECTED WORKSPACE</p>
   <h1>Sign In to BuildCost</h1>
   <p class="muted small">Access your construction estimation projects, Measurement Book, Rate Analysis, BBS, DXF imports, and Gemini AI Assistant.</p>
@@ -24,7 +24,7 @@
     <div class="actions">
       <button class="button primary" type="submit">Sign In →</button>
       <a class="button" href="{{ url_for('register') }}">Create User Account</a>
-      <a class="link" href="{{ url_for('forgot_password') }}" style="margin-left:auto">Forgot password? →</a>
+      <a class="link forgot-link" href="{{ url_for('forgot_password') }}">Forgot password? →</a>
     </div>
   </form>
 

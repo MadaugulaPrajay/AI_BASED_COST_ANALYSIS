@@ -6,9 +6,9 @@
 <div class="ai-warning" style="margin-bottom:16px">
   <strong>Save Your 6 One-Time Emergency Recovery Codes Now (Shown Once Only):</strong>
   <p class="small" style="margin:6px 0">If you ever forget your password, use any one of these codes on <em>Forgot Password</em> (works offline &amp; on Railway without email):</p>
-  <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px">
+  <div class="code-grid-3">
     {% for code in generated_codes %}
-    <code style="background:white;border:1px solid #d5c197;border-radius:6px;padding:7px;text-align:center;font-weight:700;font-size:13px">{{ code }}</code>
+    <code class="code-pill">{{ code }}</code>
     {% endfor %}
   </div>
 </div>

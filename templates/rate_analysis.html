@@ -33,7 +33,7 @@
   <form method="post" class="mini-grid" style="align-items:end">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="apply_template">
-    <label style="grid-column:span 2">Rate analysis template
+    <label class="span-2">Rate analysis template
       <select name="template_key" required>
         {% for key, tpl in templates.items() %}
         <option value="{{ key }}" {% if ra and ra.template_key == key %}selected{% endif %}>{{ tpl.name }}</option>
@@ -191,7 +191,7 @@
         <label>Applicable tax (%)
           <input type="number" name="tax_pct" min="0" max="100" step="0.1" value="{{ ra.tax_pct }}">
         </label>
-        <label style="grid-column:span 2">Analysis notes
+        <label class="span-2">Analysis notes
           <input name="notes" maxlength="250" value="{{ ra.notes or '' }}" placeholder="e.g. Verified with local quarry & cement dealer">
         </label>
       </div>

@@ -1827,6 +1827,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                         f"User requested 15-minute reset verification from Admin (id=#{user.id})",
                         actor=user,
                     )
+                session["_recovery_identifier"] = identifier[:160]
+                session["_recovery_code_sent"] = False
                 flash(
                     "If an active account matches that username or email, your reset verification request has been recorded for the Single Administrator.",
                     "success",
@@ -1874,6 +1876,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                         _log_audit("PASSWORD_RESET_EMAIL_SENT", f"Reset link & 6-digit OTP dispatched for user #{user.id}", actor=user)
                     except Exception:
                         sec_logger.warning("PASSWORD_RESET_EMAIL_ERROR user_id=%s", user.id)
+                session["_recovery_identifier"] = identifier[:160]
+                session["_recovery_code_sent"] = True
                 flash(
                     "If an active account matching that email exists and SMTP mail is enabled, a 6-digit recovery code and 15-minute reset link have been sent.",
                     "success",
@@ -1935,7 +1939,15 @@ def create_app(test_config: dict | None = None) -> Flask:
                 flash(str(exc), "error")
                 return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=request.form), 400
 
-        return render_template("forgot_password.html", smtp_enabled=smtp_enabled, form_data=None)
+        prefill_identifier = session.pop("_recovery_identifier", "")
+        code_sent = bool(session.pop("_recovery_code_sent", False))
+        return render_template(
+            "forgot_password.html",
+            smtp_enabled=smtp_enabled,
+            form_data=None,
+            prefill_identifier=prefill_identifier,
+            code_sent=code_sent,
+        )
 
     @application.route("/reset-password/<token>", methods=["GET", "POST"])
     def reset_password_token(token):

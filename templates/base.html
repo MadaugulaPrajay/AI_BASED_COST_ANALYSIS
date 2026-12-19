@@ -10,7 +10,10 @@
 <body>
 <header class="topbar">
   <a class="brand" href="{{ url_for('index') }}">BuildCost <span>ESTIMATION SUITE</span></a>
-  <nav>
+  <button type="button" class="nav-toggle" id="nav-toggle" aria-controls="main-nav" aria-expanded="false" aria-label="Toggle navigation menu">
+    <span></span><span></span><span></span>
+  </button>
+  <nav id="main-nav" class="main-nav">
     {% if current_user %}
       <a href="{{ url_for('index') }}">Projects</a>
       <a href="{{ url_for('new_project') }}">New project</a>

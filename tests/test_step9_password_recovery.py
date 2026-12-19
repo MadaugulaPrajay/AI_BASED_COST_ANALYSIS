@@ -35,7 +35,7 @@ from security import (  # noqa: E402
 
 
 @pytest.fixture()
-def rec_app(tmp_path):
+def rec_app(tmp_path, monkeypatch):
     reset_endpoint_rate_limits()
     db_file = tmp_path / "rec_test.db"
     application = create_app(
@@ -45,6 +45,18 @@ def rec_app(tmp_path):
             "UPLOAD_DIR": str(tmp_path / "uploads"),
         }
     )
+    # Isolate tests from developer .env mail keys loaded by load_dotenv() inside create_app()
+    for var in (
+        "BREVO_API_KEY",
+        "RESEND_API_KEY",
+        "EMAIL_FROM",
+        "SMTP_HOST",
+        "SMTP_PORT",
+        "SMTP_USER",
+        "SMTP_PASSWORD",
+        "SMTP_FROM",
+    ):
+        monkeypatch.delenv(var, raising=False)
     yield application
     with application.app_context():
         db.session.remove()
@@ -280,7 +292,12 @@ def test_smtp_email_otp_and_anti_enumeration(rec_app, monkeypatch):
     monkeypatch.setattr("security.smtplib.SMTP", _FakeSMTP)
 
     anon = rec_app.test_client()
-    tok = _csrf(anon.get("/forgot-password").data)
+    fp_init = anon.get("/forgot-password")
+    assert fp_init.status_code == 200
+    assert fp_init.data.index(b"STEP 1") < fp_init.data.index(b"STEP 2")
+    for label in [b"Enter Email", b"Send Code", b"Enter Code", b"Security Check", b"Final Verification"]:
+        assert label in fp_init.data
+    tok = _csrf(fp_init.data)
 
     # Unknown email shows uniform notice and sends nothing
     r_unknown = anon.post(
@@ -292,7 +309,7 @@ def test_smtp_email_otp_and_anti_enumeration(rec_app, monkeypatch):
     assert b"If an active account matching that email exists" in r_unknown.data
     assert len(sent_messages) == 0
 
-    # Valid user receives 6-digit OTP + 15-min reset link via SMTP
+    # Valid user receives 6-digit OTP + 15-min reset link via SMTP and Step 2 pre-fills email
     r_known = anon.post(
         "/forgot-password",
         data={"csrf_token": tok, "mode": "email", "identifier": "eng_delta@test.local"},
@@ -300,6 +317,8 @@ def test_smtp_email_otp_and_anti_enumeration(rec_app, monkeypatch):
     )
     assert r_known.status_code == 200
     assert b"If an active account matching that email exists" in r_known.data
+    assert b'value="eng_delta@test.local"' in r_known.data
+    assert b"is-done" in r_known.data
     assert len(sent_messages) == 1 and sent_messages[0]["to"] == "eng_delta@test.local"
     otp_match = re.search(r"recovery code \(valid 15 minutes\): (\d{6})", sent_messages[0]["body"])
     assert otp_match, "6-digit OTP missing in email body"
