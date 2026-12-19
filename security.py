@@ -45,6 +45,7 @@ _RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,40}$")
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+PHONE_RE = re.compile(r"^[+0-9()\-\s]{7,25}$")
 EXCEL_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 _RATE_LOCK = Lock()
@@ -141,6 +142,30 @@ def validate_email(raw: str) -> str:
     if not email or len(email) > 160 or not EMAIL_RE.match(email):
         raise ValueError("Enter a valid email address.")
     return email
+
+
+def validate_phone(raw: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (raw or "").strip())
+    if not cleaned:
+        return ""
+    digits = sum(ch.isdigit() for ch in cleaned)
+    if not PHONE_RE.match(cleaned) or digits < 7 or digits > 15:
+        raise ValueError("Contact phone must be 7–15 digits (optional +, spaces, hyphens, parentheses).")
+    return cleaned
+
+
+def validate_profile_text(raw: str, label: str, max_len: int = 120, allow_newlines: bool = False) -> str:
+    text = (raw or "").strip()
+    if not allow_newlines:
+        text = re.sub(r"\s+", " ", text)
+    else:
+        text = re.sub(r"\r\n?", "\n", text)
+    for ch in text:
+        if ord(ch) < 32 and not (allow_newlines and ch == "\n"):
+            raise ValueError(f"{label} contains unsupported control characters.")
+    if len(text) > max_len:
+        raise ValueError(f"{label} must not exceed {max_len} characters.")
+    return text
 
 
 def validate_password_strength(password: str, username: str = "") -> str:

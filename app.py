@@ -142,6 +142,8 @@ from security import (
     validate_dxf_upload,
     validate_email,
     validate_password_strength,
+    validate_phone,
+    validate_profile_text,
     validate_username,
     validate_xlsx_upload,
     verify_password,
@@ -171,8 +173,20 @@ class User(db.Model):
     email = db.Column(db.String(160), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), default="user", nullable=False)
+    full_name = db.Column(db.String(120), default="", nullable=False)
+    phone = db.Column(db.String(30), default="", nullable=False)
+    organization = db.Column(db.String(140), default="", nullable=False)
+    designation = db.Column(db.String(100), default="", nullable=False)
+    license_id = db.Column(db.String(80), default="", nullable=False)
+    location = db.Column(db.String(120), default="", nullable=False)
+    bio = db.Column(db.String(300), default="", nullable=False)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = db.Column(
+        db.DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
 
 
 class LoginAttempt(db.Model):
@@ -769,7 +783,7 @@ def apply_rate_template_to_item(
     return ra
 
 
-ALLOWED_MIGRATION_TABLES = {"project", "estimate_item", "measurement_row", "ai_interaction_log"}
+ALLOWED_MIGRATION_TABLES = {"user", "project", "estimate_item", "measurement_row", "ai_interaction_log"}
 
 
 def _safe_excel_row(row_values) -> list:
@@ -850,7 +864,7 @@ def _migrate_table_columns(conn, table_name: str, migrations: dict[str, str]) ->
     if table_name not in ALLOWED_MIGRATION_TABLES:
         raise ValueError(f"Unsupported migration table: {table_name}")
     existing_cols = {
-        row[1] for row in conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
+        row[1] for row in conn.execute(text(f'PRAGMA table_info("{table_name}")')).fetchall()
     }
     for col, ddl in migrations.items():
         if col not in existing_cols:
@@ -862,6 +876,20 @@ def ensure_schema() -> None:
     db.create_all()
 
     with db.engine.begin() as conn:
+        _migrate_table_columns(
+            conn,
+            "user",
+            {
+                "full_name": "ALTER TABLE \"user\" ADD COLUMN full_name VARCHAR(120) NOT NULL DEFAULT ''",
+                "phone": "ALTER TABLE \"user\" ADD COLUMN phone VARCHAR(30) NOT NULL DEFAULT ''",
+                "organization": "ALTER TABLE \"user\" ADD COLUMN organization VARCHAR(140) NOT NULL DEFAULT ''",
+                "designation": "ALTER TABLE \"user\" ADD COLUMN designation VARCHAR(100) NOT NULL DEFAULT ''",
+                "license_id": "ALTER TABLE \"user\" ADD COLUMN license_id VARCHAR(80) NOT NULL DEFAULT ''",
+                "location": "ALTER TABLE \"user\" ADD COLUMN location VARCHAR(120) NOT NULL DEFAULT ''",
+                "bio": "ALTER TABLE \"user\" ADD COLUMN bio VARCHAR(300) NOT NULL DEFAULT ''",
+                "updated_at": 'ALTER TABLE "user" ADD COLUMN updated_at DATETIME',
+            },
+        )
         _migrate_table_columns(
             conn,
             "project",
@@ -1675,6 +1703,138 @@ def create_app(test_config: dict | None = None) -> Flask:
             sec_logger.info("LOGOUT user_id=%s ip=%s", uid, get_client_ip())
         flash("You have been signed out.", "success")
         return redirect(url_for("login"))
+
+    def _build_profile_context(user: User) -> dict:
+        owned_projects = Project.query.filter_by(owner_id=user.id).all()
+        total_val = sum(project_totals(p)["grand_total"] for p in owned_projects)
+        total_area = sum(project_totals(p)["total_built_up_area"] for p in owned_projects)
+        unused_codes = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).count()
+        rec_fields = [
+            ("full_name", "Full name"),
+            ("designation", "Designation / title"),
+            ("organization", "Organization / firm"),
+            ("phone", "Contact phone"),
+            ("location", "City / SOR region"),
+            ("license_id", "Registration / ID"),
+            ("bio", "Professional summary"),
+        ]
+        missing_fields = [lbl for col, lbl in rec_fields if not (getattr(user, col, "") or "").strip()]
+        filled_count = len(rec_fields) - len(missing_fields)
+        return {
+            "project_count": len(owned_projects),
+            "total_portfolio_value": total_val,
+            "total_portfolio_area": total_area,
+            "unused_codes": unused_codes,
+            "completeness_pct": round(filled_count * 100 / len(rec_fields)),
+            "missing_profile_fields": missing_fields,
+        }
+
+    @application.route("/account/profile", methods=["GET", "POST"])
+    @login_required
+    def account_profile():
+        user = g.current_user
+        ctx = _build_profile_context(user)
+
+        if request.method == "POST":
+            allowed, wait_sec = check_endpoint_rate_limit(
+                f"profile-edit:{user.id}",
+                max_calls=20,
+                window_seconds=600,
+                db=db,
+                RateLimitBucket=RateLimitBucket,
+            )
+            if not allowed:
+                flash(f"Too many profile updates. Wait {wait_sec}s.", "error")
+                return render_template("profile.html", form_data=request.form, **ctx), 429
+
+            old_username = user.username
+            old_email = user.email
+            cur_pw = request.form.get("current_password") or ""
+
+            try:
+                new_username = validate_username(request.form.get("username", ""))
+                new_email = validate_email(request.form.get("email", ""))
+                full_name = validate_profile_text(request.form.get("full_name", ""), "Full name", max_len=120)
+                designation = validate_profile_text(request.form.get("designation", ""), "Designation", max_len=100)
+                organization = validate_profile_text(request.form.get("organization", ""), "Organization", max_len=140)
+                phone = validate_phone(request.form.get("phone", ""))
+                location = validate_profile_text(request.form.get("location", ""), "City / SOR region", max_len=120)
+                license_id = validate_profile_text(request.form.get("license_id", ""), "License / Roll ID", max_len=80)
+                bio = validate_profile_text(request.form.get("bio", ""), "Professional bio", max_len=300, allow_newlines=True)
+
+                username_changed = new_username != old_username
+                email_changed = new_email.lower() != old_email.lower()
+                if username_changed or email_changed:
+                    if not cur_pw or not verify_password(user.password_hash, cur_pw):
+                        _log_audit(
+                            "PROFILE_IDENTITY_AUTH_FAILED",
+                            f"Rejected username/email update without valid current password (user #{user.id})",
+                            actor=user,
+                        )
+                        raise PermissionError(
+                            "Enter your valid current password to change your username or registered email."
+                        )
+
+                if username_changed:
+                    taken_u = User.query.filter(
+                        db.func.lower(User.username) == new_username.lower(), User.id != user.id
+                    ).first()
+                    if taken_u:
+                        raise ValueError("That username is already taken by another account.")
+
+                if email_changed:
+                    taken_e = User.query.filter(
+                        db.func.lower(User.email) == new_email.lower(), User.id != user.id
+                    ).first()
+                    if taken_e:
+                        raise ValueError("That email address is already registered to another account.")
+
+                now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+                user.full_name = full_name
+                user.designation = designation
+                user.organization = organization
+                user.phone = phone
+                user.location = location
+                user.license_id = license_id
+                user.bio = bio
+                user.username = new_username
+                user.email = new_email
+                user.updated_at = now_naive
+
+                if email_changed:
+                    PasswordResetToken.query.filter_by(user_id=user.id, used_at=None).update({"used_at": now_naive})
+
+                db.session.commit()
+
+                if username_changed or email_changed:
+                    session.clear()
+                    session["user_id"] = user.id
+                    session["user_role"] = user.role
+                    session.permanent = True
+
+                if username_changed:
+                    sec_logger.info("USERNAME_CHANGED user_id=%s ip=%s", user.id, get_client_ip())
+                    _log_audit("USERNAME_CHANGED", f"Updated username '{old_username}' -> '{user.username}'", actor=user)
+                if email_changed:
+                    sec_logger.info("EMAIL_CHANGED user_id=%s ip=%s", user.id, get_client_ip())
+                    _log_audit("EMAIL_CHANGED", f"Updated registered email for user #{user.id}", actor=user)
+                _log_audit("PROFILE_UPDATED", f"Updated profile metadata for user #{user.id}", actor=user)
+
+                if username_changed:
+                    flash(f"Profile saved! Username updated to '{user.username}'.", "success")
+                else:
+                    flash("Your engineering profile details were updated.", "success")
+                return redirect(url_for("account_profile"))
+            except PermissionError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+                return render_template("profile.html", form_data=request.form, **ctx), 401
+            except ValueError as exc:
+                db.session.rollback()
+                flash(str(exc), "error")
+                return render_template("profile.html", form_data=request.form, **ctx), 400
+
+        return render_template("profile.html", form_data=None, **ctx)
 
     @application.route("/account/password", methods=["GET", "POST"])
     @login_required

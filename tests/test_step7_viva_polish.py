@@ -6,8 +6,10 @@
 - CSP-safe local SVG chart JSON data rendered on BOQ, Resources, Forecast, and Demo pages
 """
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import sqlite3
 import sys
 
 import pytest
@@ -16,7 +18,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app import Project, SecurityEvent, create_app, db  # noqa: E402
+from app import PasswordResetToken, Project, SecurityEvent, User, create_app, db  # noqa: E402
+from security import hash_reset_token  # noqa: E402
 from verification_engine import run_g2_benchmark_cross_check  # noqa: E402
 
 
@@ -205,6 +208,7 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
 
     for path in [
         "/",
+        "/account/profile",
         "/account/password",
         "/admin/users",
         f"/projects/{pid}",
@@ -241,3 +245,185 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
     assert js_resp.status_code == 200
     assert b"nav-toggle" in js_resp.data
     assert b"main-nav" in js_resp.data
+
+
+def test_user_profile_edit_and_username_change_security(viva_app):
+    c = _setup_and_login_admin(viva_app)
+
+    # Register a second standard engineer so duplicate username/email validation can be verified
+    eng = viva_app.test_client()
+    tok_reg = _csrf(eng.get("/register").data)
+    reg = eng.post(
+        "/register",
+        data={
+            "csrf_token": tok_reg,
+            "username": "eng_profile",
+            "email": "eng.profile@test.local",
+            "password": "Eng@Password1!",
+            "confirm_password": "Eng@Password1!",
+        },
+        follow_redirects=False,
+    )
+    assert reg.status_code in (302, 303)
+
+    # 1. Update recommended profile fields WITHOUT re-entering password
+    tok_p = _csrf(eng.get("/account/profile").data)
+    prof_ok = eng.post(
+        "/account/profile",
+        data={
+            "csrf_token": tok_p,
+            "username": "eng_profile",
+            "email": "eng.profile@test.local",
+            "full_name": "Kiran Kumar",
+            "designation": "Senior Quantity Surveyor",
+            "organization": "BuildCost Civil Lab",
+            "phone": "+91 98765 43210",
+            "location": "Hyderabad, Telangana",
+            "license_id": "CE-2026-042",
+            "bio": "G+2 residential estimation, IS 1200 takeoff, and rate analysis.",
+            "current_password": "",
+        },
+        follow_redirects=True,
+    )
+    assert prof_ok.status_code == 200
+    assert b"Your engineering profile details were updated" in prof_ok.data
+    assert b"Kiran Kumar" in prof_ok.data
+    assert b"100%" in prof_ok.data
+
+    # Dashboard and Admin console reflect saved profile metadata
+    dash = eng.get("/")
+    assert b"Kiran Kumar" in dash.data
+    assert b"BuildCost Civil Lab" in dash.data
+    admin_html = c.get("/admin/users").data
+    assert b"Kiran Kumar" in admin_html
+    assert b"BuildCost Civil Lab" in admin_html
+
+    # 2. Invalid phone is rejected cleanly (400)
+    bad_phone = eng.post(
+        "/account/profile",
+        data={
+            "csrf_token": _csrf(eng.get("/account/profile").data),
+            "username": "eng_profile",
+            "email": "eng.profile@test.local",
+            "full_name": "Kiran Kumar",
+            "phone": "not-a-phone",
+        },
+    )
+    assert bad_phone.status_code == 400
+    assert b"Contact phone must be 7" in bad_phone.data
+
+    # 3. Changing username or email WITHOUT valid current password is rejected (401)
+    unauth_id = eng.post(
+        "/account/profile",
+        data={
+            "csrf_token": _csrf(eng.get("/account/profile").data),
+            "username": "eng_renamed",
+            "email": "eng.profile@test.local",
+            "full_name": "Kiran Kumar",
+            "current_password": "",
+        },
+    )
+    assert unauth_id.status_code == 401
+    assert b"Enter your valid current password" in unauth_id.data
+
+    # 4. Duplicate username (case-insensitive) is rejected cleanly (400)
+    dup_u = eng.post(
+        "/account/profile",
+        data={
+            "csrf_token": _csrf(eng.get("/account/profile").data),
+            "username": "VIVA_ADMIN",
+            "email": "eng.profile@test.local",
+            "current_password": "Eng@Password1!",
+        },
+    )
+    assert dup_u.status_code == 400
+    assert b"already taken" in dup_u.data
+
+    # Seed an open PasswordResetToken to ensure changing email invalidates prior reset tokens
+    with viva_app.app_context():
+        u = User.query.filter_by(username="eng_profile").first()
+        db.session.add(
+            PasswordResetToken(
+                user_id=u.id,
+                token_hash=hash_reset_token("old-pending-token"),
+                issued_by_user_id=None,
+                expires_at=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=15),
+            )
+        )
+        db.session.commit()
+
+    # 5. Valid username + email update WITH current password succeeds, updates session & invalidates reset tokens
+    id_ok = eng.post(
+        "/account/profile",
+        data={
+            "csrf_token": _csrf(eng.get("/account/profile").data),
+            "username": "kiran_qs",
+            "email": "kiran.qs@test.local",
+            "full_name": "Kiran Kumar",
+            "designation": "Principal QS",
+            "organization": "BuildCost Civil Lab",
+            "phone": "+91 98765 43210",
+            "location": "Hyderabad, Telangana",
+            "license_id": "CE-2026-042",
+            "bio": "IS 1200 quantity takeoff",
+            "current_password": "Eng@Password1!",
+        },
+        follow_redirects=True,
+    )
+    assert id_ok.status_code == 200
+    assert b"Username updated to &#39;kiran_qs&#39;" in id_ok.data
+    assert b"@kiran_qs" in id_ok.data
+
+    with viva_app.app_context():
+        u2 = User.query.filter_by(username="kiran_qs").first()
+        assert u2 is not None and u2.email == "kiran.qs@test.local"
+        assert PasswordResetToken.query.filter_by(user_id=u2.id, used_at=None).count() == 0
+        evs = {e.event_type for e in SecurityEvent.query.filter_by(actor_user_id=u2.id).all()}
+        assert {"PROFILE_UPDATED", "USERNAME_CHANGED", "EMAIL_CHANGED", "PROFILE_IDENTITY_AUTH_FAILED"}.issubset(evs)
+
+    # Fresh login works with new username and rejects old username
+    c_new = viva_app.test_client()
+    assert c_new.post(
+        "/login",
+        data={"csrf_token": _csrf(c_new.get("/login").data), "username": "eng_profile", "password": "Eng@Password1!"},
+    ).status_code == 401
+    assert c_new.post(
+        "/login",
+        data={"csrf_token": _csrf(c_new.get("/login").data), "username": "kiran_qs", "password": "Eng@Password1!"},
+        follow_redirects=False,
+    ).status_code in (302, 303)
+
+
+def test_legacy_user_table_migration_adds_profile_columns(tmp_path):
+    legacy_db = tmp_path / "legacy_users.db"
+    conn = sqlite3.connect(legacy_db)
+    conn.execute(
+        'CREATE TABLE "user" ('
+        "id INTEGER PRIMARY KEY, username VARCHAR(40) UNIQUE NOT NULL, "
+        "email VARCHAR(160) UNIQUE NOT NULL, password_hash VARCHAR(255) NOT NULL, "
+        "role VARCHAR(20) NOT NULL DEFAULT 'user', is_active BOOLEAN NOT NULL DEFAULT 1, "
+        "created_at DATETIME)"
+    )
+    conn.execute(
+        'INSERT INTO "user" (id, username, email, password_hash, role, is_active) '
+        "VALUES (1, 'legacy_admin', 'legacy@test.local', 'pbkdf2:sha256:stub', 'admin', 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = create_app(
+        {
+            "TESTING": True,
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{legacy_db}",
+            "UPLOAD_DIR": str(tmp_path / "uploads"),
+        }
+    )
+    with migrated.app_context():
+        u = db.session.get(User, 1)
+        assert u is not None
+        assert u.username == "legacy_admin"
+        assert u.full_name == ""
+        assert u.organization == ""
+        assert u.phone == ""
+        db.session.remove()
+        db.engine.dispose()

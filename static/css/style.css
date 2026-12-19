@@ -17,6 +17,8 @@ pre{overflow-x:auto;max-width:100%}
 nav,.main-nav{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap}
 nav a{color:#e8f1f5;text-decoration:none;font-size:14px;font-weight:500;padding:4px 0}
 nav a:hover{color:#fff;text-decoration:underline;text-underline-offset:4px}
+nav a.badge-link{background:#e7f1f6;color:#183b56;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;text-decoration:none;line-height:1.3}
+nav a.badge-link:hover{background:#fff;color:#183b56;text-decoration:none}
 nav .link{color:#ffd4ce;font-size:14px}
 
 .container{max-width:1160px;margin:36px auto;padding:0 22px;min-height:75vh}
@@ -171,7 +173,7 @@ footer{text-align:center;color:#84939d;font-size:11px;padding:22px 16px;border-t
   nav.is-open,.main-nav.is-open{display:flex}
   .main-nav a,.main-nav .inline-form,.main-nav .link{display:flex;align-items:center;min-height:42px;padding:8px 6px;border-radius:6px;width:100%;text-align:left}
   .main-nav a:hover{background:rgba(255,255,255,.08);text-decoration:none}
-  .main-nav .badge{align-self:flex-start;margin:4px 6px}
+  .main-nav .badge,.main-nav a.badge-link{align-self:flex-start;margin:6px 6px;width:auto;min-height:auto;padding:5px 12px}
 }
 
 /* Mobile */

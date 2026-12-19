@@ -43,14 +43,21 @@
   <div class="table-wrap">
     <table>
       <thead>
-        <tr><th>ID</th><th>Username</th><th>Email</th><th>Role</th><th>Status</th><th class="num">Projects</th><th>Action</th></tr>
+        <tr><th>ID</th><th>User &amp; Profile</th><th>Email &amp; Contact</th><th>Role</th><th>Status</th><th class="num">Projects</th><th>Action</th></tr>
       </thead>
       <tbody>
         {% for u in users %}
         <tr>
           <td>#{{ u.id }}</td>
-          <td><strong>{{ u.username }}</strong></td>
-          <td>{{ u.email }}</td>
+          <td>
+            <strong>{{ u.username }}</strong>
+            {% if u.full_name %}<div class="small">{{ u.full_name }}{% if u.designation %} · {{ u.designation }}{% endif %}</div>{% endif %}
+            {% if u.organization or u.location %}<div class="small muted">{{ u.organization }}{% if u.organization and u.location %} · {% endif %}{{ u.location }}</div>{% endif %}
+          </td>
+          <td>
+            <div>{{ u.email }}</div>
+            {% if u.phone %}<div class="small muted">{{ u.phone }}</div>{% endif %}
+          </td>
           <td><span class="badge {{ 'add' if u.role == 'admin' else '' }}">{{ u.role|upper }}</span></td>
           <td><span class="badge {{ 'add' if u.is_active else 'deduct' }}">{{ 'Active' if u.is_active else 'Disabled' }}</span></td>
           <td class="num">{{ u.projects|length }}</td>

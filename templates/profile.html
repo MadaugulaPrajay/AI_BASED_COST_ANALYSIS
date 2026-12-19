@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}My Profile & Account · BuildCost{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('index') }}">← Back to projects</a>
+
+<div class="project-title">
+  <div>
+    <p class="eyebrow">USER PROFILE · {{ current_user.role|upper }} ACCOUNT</p>
+    <h1>{{ current_user.full_name or current_user.username }}</h1>
+    <p class="muted">
+      {% if current_user.designation or current_user.organization %}
+        {{ current_user.designation or "Civil Engineer / Estimator" }}{% if current_user.organization %} · {{ current_user.organization }}{% endif %}
+      {% else %}
+        Manage your engineering profile, contact details, username, and registered recovery email.
+      {% endif %}
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('change_password') }}">Password &amp; Recovery Codes →</a>
+    {% if current_user.role == 'admin' %}
+    <a class="button" href="{{ url_for('admin_users') }}">Admin Console →</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Username &amp; Role</span>
+    <strong>@{{ current_user.username }}</strong>
+    <small>{{ current_user.role|capitalize }} · {{ "Active" if current_user.is_active else "Disabled" }}</small>
+  </div>
+  <div class="metric">
+    <span>Owned Projects</span>
+    <strong>{{ project_count }}</strong>
+    <small>{{ "%.1f"|format(total_portfolio_area) }} m² total built-up</small>
+  </div>
+  <div class="metric accent">
+    <span>Estimated Portfolio Value</span>
+    <strong>₹{{ "{:,.0f}".format(total_portfolio_value) }}</strong>
+    <small>Across your BOQ projects</small>
+  </div>
+  <div class="metric">
+    <span>Profile Completeness</span>
+    <strong>{{ completeness_pct }}%</strong>
+    <small>Member since {{ current_user.created_at.strftime('%d %b %Y') if current_user.created_at else '—' }}</small>
+  </div>
+</div>
+
+{% if missing_profile_fields %}
+<div class="note">
+  <strong>Recommended Profile Information ({{ completeness_pct }}% complete):</strong>
+  Consider adding <strong>{{ missing_profile_fields|join(', ') }}</strong> below so your estimator profile, organization, and regional SOR city are cleanly documented on your account.
+</div>
+{% endif %}
+
+{% set fv = form_data if form_data is not none else {} %}
+
+<form method="post" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+  <div class="two-col">
+    <section class="panel">
+      <p class="eyebrow">SECTION 1 · ENGINEERING &amp; CONTACT INFORMATION</p>
+      <h2>Edit Profile Details</h2>
+      <p class="muted small">Recommended details used for your quantity surveying workspace profile (no password re-entry needed).</p>
+
+      <div class="form-grid" style="margin-top:12px">
+        <label><span>Full name</span>
+          <input name="full_name" maxlength="120" value="{{ fv.get('full_name', current_user.full_name or '') }}" placeholder="e.g. Madugula Prajay">
+        </label>
+        <label><span>Designation / role title</span>
+          <input name="designation" maxlength="100" value="{{ fv.get('designation', current_user.designation or '') }}" placeholder="e.g. Quantity Surveyor / Civil Engineer">
+        </label>
+        <label><span>Organization / firm / college</span>
+          <input name="organization" maxlength="140" value="{{ fv.get('organization', current_user.organization or '') }}" placeholder="e.g. BuildCost Estimation Suite">
+        </label>
+        <label><span>Contact phone</span>
+          <input type="tel" name="phone" maxlength="30" value="{{ fv.get('phone', current_user.phone or '') }}" placeholder="e.g. +91 98765 43210">
+        </label>
+        <label><span>Default city / SOR region</span>
+          <input name="location" maxlength="120" value="{{ fv.get('location', current_user.location or '') }}" placeholder="e.g. Hyderabad, Telangana">
+        </label>
+        <label><span>Engineer License / Roll ID</span>
+          <input name="license_id" maxlength="80" value="{{ fv.get('license_id', current_user.license_id or '') }}" placeholder="e.g. BTECH-CE-2026 / COA-01">
+        </label>
+        <label class="full"><span>Professional bio / specialization</span>
+          <textarea name="bio" rows="3" maxlength="300" placeholder="e.g. Focused on IS 1200 quantity takeoff, BBS steel schedules, and residential rate analysis.">{{ fv.get('bio', current_user.bio or '') }}</textarea>
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <p class="eyebrow">SECTION 2 · USERNAME &amp; LOGIN IDENTITY</p>
+      <h2>Edit Username &amp; Email</h2>
+      <p class="muted small">
+        You can update your login <strong>username</strong> and <strong>registered recovery email</strong> here. Changing either identity field requires your current password for account protection.
+      </p>
+
+      <div class="stack" style="margin-top:12px">
+        <label><span>Username (3–40 chars: letters, numbers, <code>. _ -</code>)</span>
+          <input name="username" autocomplete="username" minlength="3" maxlength="40" value="{{ fv.get('username', current_user.username) }}" required>
+        </label>
+        <label><span>Registered email (used for password recovery OTP &amp; links)</span>
+          <input type="email" name="email" autocomplete="email" maxlength="160" value="{{ fv.get('email', current_user.email) }}" required>
+        </label>
+        <label><span>Current password <small class="muted">(required ONLY if changing username or email)</small></span>
+          <input type="password" name="current_password" autocomplete="current-password" placeholder="Leave blank if only editing profile details">
+        </label>
+
+        <div class="ai-warning" style="margin-top:4px">
+          <strong>Account Security Status:</strong>
+          Active unused backup recovery codes: <strong>{{ unused_codes }} / 6</strong>.
+          {% if unused_codes == 0 %}
+            <a class="link" href="{{ url_for('change_password') }}">Generate recovery codes now →</a>
+          {% else %}
+            <a class="link" href="{{ url_for('change_password') }}">Change password or rotate backup codes →</a>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="actions">
+    <button class="button primary" type="submit">Save Profile &amp; Account Changes →</button>
+    <a class="button" href="{{ url_for('index') }}">Return to Dashboard</a>
+  </div>
+</form>
+{% endblock %}
