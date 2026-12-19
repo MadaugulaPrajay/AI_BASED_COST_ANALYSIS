@@ -206,6 +206,8 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
         assert b'id="theme-toggle"' in resp.data
         assert b'id="main-nav"' in resp.data
         assert b'id="main-content"' in resp.data
+        assert b'class="blueprint-backdrop"' in resp.data
+        assert b"SEC A-A" in resp.data
         assert b"grid-column:span 2" not in resp.data
 
     for path in [

@@ -5,9 +5,91 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}BuildCost{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=3">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=4">
 </head>
 <body>
+<div class="blueprint-backdrop" aria-hidden="true">
+  <svg class="blueprint-svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+    <g class="bp-line" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Top-Left: North Arrow, Grid Axes & Architectural Door-Swing Plan -->
+      <circle cx="88" cy="148" r="24" stroke-width="1.2"/>
+      <polygon points="88,120 96,154 88,146 80,154" class="bp-accent-fill" stroke-width="1.1"/>
+      <line x1="88" y1="114" x2="88" y2="180" stroke-width="1"/>
+      <line x1="58" y1="148" x2="118" y2="148" stroke-width="1"/>
+      <text x="83" y="108" class="bp-text">N</text>
+
+      <line x1="150" y1="108" x2="150" y2="300" stroke-dasharray="9 5 2 5" stroke-width="1"/>
+      <line x1="40" y1="220" x2="290" y2="220" stroke-dasharray="9 5 2 5" stroke-width="1"/>
+      <circle cx="150" cy="96" r="11" stroke-width="1.2"/><text x="146" y="100" class="bp-text">A</text>
+      <circle cx="28" cy="220" r="11" stroke-width="1.2"/><text x="24" y="224" class="bp-text">1</text>
+
+      <polyline points="150,220 265,220 265,295" stroke-width="2.2"/>
+      <polyline points="156,226 259,226 259,295" stroke-width="1"/>
+      <line x1="178" y1="220" x2="178" y2="262" class="bp-accent" stroke-width="1.4"/>
+      <path d="M 178 262 A 42 42 0 0 0 220 220" class="bp-accent" stroke-dasharray="4 3" stroke-width="1.1"/>
+
+      <!-- Top-Right: G+2 Structural Elevation & Stepped Footings -->
+      <rect x="1310" y="128" width="235" height="224" stroke-width="1.8"/>
+      <line x1="1302" y1="128" x2="1553" y2="128" stroke-width="2.4"/>
+      <line x1="1310" y1="198" x2="1545" y2="198" stroke-width="1.6"/>
+      <line x1="1310" y1="274" x2="1545" y2="274" stroke-width="1.6"/>
+      <line x1="1276" y1="352" x2="1576" y2="352" class="bp-accent" stroke-width="1.8"/>
+      <!-- Columns & Windows -->
+      <line x1="1368" y1="128" x2="1368" y2="352" stroke-dasharray="7 4" stroke-width="1.1"/>
+      <line x1="1486" y1="128" x2="1486" y2="352" stroke-dasharray="7 4" stroke-width="1.1"/>
+      <rect x="1328" y="148" width="26" height="28" stroke-width="1.1"/>
+      <rect x="1414" y="148" width="28" height="28" stroke-width="1.1"/>
+      <rect x="1502" y="148" width="26" height="28" stroke-width="1.1"/>
+      <rect x="1328" y="220" width="26" height="30" stroke-width="1.1"/>
+      <rect x="1414" y="220" width="28" height="30" stroke-width="1.1"/>
+      <rect x="1502" y="220" width="26" height="30" stroke-width="1.1"/>
+      <rect x="1414" y="296" width="28" height="56" stroke-width="1.2"/>
+      <!-- Stepped Footings -->
+      <polyline points="1296,352 1296,374 1326,374 1326,352" stroke-width="1.3"/>
+      <polyline points="1352,352 1352,374 1384,374 1384,352" stroke-width="1.3"/>
+      <polyline points="1470,352 1470,374 1502,374 1502,352" stroke-width="1.3"/>
+      <polyline points="1528,352 1528,374 1560,374 1560,352" stroke-width="1.3"/>
+      <!-- Elevation Dimension Line -->
+      <line x1="1564" y1="128" x2="1564" y2="352" class="bp-accent" stroke-width="1"/>
+      <line x1="1558" y1="128" x2="1570" y2="128" class="bp-accent" stroke-width="1"/>
+      <line x1="1558" y1="352" x2="1570" y2="352" class="bp-accent" stroke-width="1"/>
+      <text x="1490" y="116" class="bp-text">+9.00m</text>
+
+      <!-- Bottom-Left: IS 2502 Isolated Pad Footing & Rebar Detail -->
+      <rect x="44" y="838" width="260" height="18" stroke-dasharray="3 3" stroke-width="1.2"/>
+      <polygon points="58,838 290,838 290,806 202,772 202,638 146,638 146,772 58,806" stroke-width="1.9"/>
+      <!-- Column Starter Rebar + L-Bends & Mat Hooks -->
+      <polyline points="122,824 156,824 156,646" class="bp-accent" stroke-width="1.7"/>
+      <polyline points="226,824 192,824 192,646" class="bp-accent" stroke-width="1.7"/>
+      <polyline points="68,814 68,828 280,828 280,814" class="bp-accent" stroke-width="1.7"/>
+      <line x1="156" y1="676" x2="192" y2="676" class="bp-accent" stroke-width="1.1"/>
+      <line x1="156" y1="712" x2="192" y2="712" class="bp-accent" stroke-width="1.1"/>
+      <line x1="156" y1="748" x2="192" y2="748" class="bp-accent" stroke-width="1.1"/>
+      <line x1="58" y1="870" x2="290" y2="870" class="bp-accent" stroke-width="1.1"/>
+      <line x1="58" y1="864" x2="58" y2="876" class="bp-accent" stroke-width="1.2"/>
+      <line x1="290" y1="864" x2="290" y2="876" class="bp-accent" stroke-width="1.2"/>
+      <text x="118" y="624" class="bp-text">SEC A-A · RCC FOOTING</text>
+
+      <!-- Bottom-Right: Steel Warren Roof Truss & Drafting Title Block -->
+      <polygon points="1245,762 1405,652 1565,762" stroke-width="1.9"/>
+      <line x1="1285" y1="734" x2="1325" y2="762" stroke-width="1.2"/>
+      <line x1="1325" y1="762" x2="1352" y2="689" stroke-width="1.2"/>
+      <line x1="1352" y1="689" x2="1405" y2="762" stroke-width="1.2"/>
+      <line x1="1405" y1="652" x2="1405" y2="762" class="bp-accent" stroke-width="1.3"/>
+      <line x1="1405" y1="762" x2="1458" y2="689" stroke-width="1.2"/>
+      <line x1="1458" y1="689" x2="1485" y2="762" stroke-width="1.2"/>
+      <line x1="1485" y1="762" x2="1525" y2="734" stroke-width="1.2"/>
+      <line x1="1245" y1="782" x2="1565" y2="782" class="bp-accent" stroke-width="1"/>
+      <!-- Drafting Title Block -->
+      <rect x="1310" y="810" width="255" height="62" stroke-width="1.3"/>
+      <line x1="1310" y1="836" x2="1565" y2="836" stroke-width="1"/>
+      <line x1="1445" y1="836" x2="1445" y2="872" stroke-width="1"/>
+      <text x="1322" y="828" class="bp-text">BUILDCOST · IS 1200 / IS 2502</text>
+      <text x="1322" y="859" class="bp-text">STRUCTURAL BOQ</text>
+      <text x="1458" y="859" class="bp-text">CAD · NTS</text>
+    </g>
+  </svg>
+</div>
 <a class="skip-link" href="#main-content">Skip to content</a>
 <header class="topbar">
   <a class="brand" href="{{ url_for('index') }}">BuildCost <span>ESTIMATION SUITE</span></a>
