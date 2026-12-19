@@ -256,6 +256,23 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
     assert b"main-nav" in js_resp.data
     assert b"theme-toggle" in js_resp.data
     assert b"buildcost-theme" in js_resp.data
+    assert b"project-filter" in js_resp.data
+
+    # Dashboard portfolio analytics & BOQ subtotal column alignment check
+    dash_html = c.get("/").data
+    for marker in [
+        b"Active Projects",
+        b"Combined Portfolio Estimate",
+        b"Estimated Cost by Project",
+        b"Breakdown by Building Type",
+        b"data-chart='",
+        b'id="project-filter"',
+    ]:
+        assert marker in dash_html
+
+    boq_html = c.get(f"/projects/{pid}").data
+    assert b'<td colspan="9" class="num">Measured items subtotal</td>' in boq_html
+    assert b'<td colspan="8" class="num">Measured items subtotal</td>' not in boq_html
 
 
 def test_user_profile_edit_and_username_change_security(viva_app):

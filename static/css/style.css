@@ -96,20 +96,22 @@ textarea{resize:vertical}
 .metric{display:flex;flex-direction:column;gap:6px;padding:18px 20px;position:relative;overflow:hidden}
 .metric:after{content:"";position:absolute;width:68px;height:68px;border-radius:50%;right:-26px;bottom:-34px;background:rgba(37,99,166,.06)}
 .metric span{font-size:12px;color:var(--muted)}
-.metric strong{font-size:clamp(20px,2.3vw,24px);letter-spacing:-.5px;color:var(--navy);overflow-wrap:anywhere}
+.metric strong{font-size:clamp(20px,2.3vw,24px);letter-spacing:-.5px;color:var(--navy);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .metric small{font-size:12px;color:var(--muted)}
 .metric.accent{background:linear-gradient(135deg,#eaf3ff,#f8fbff);border-color:#d3e3f5}
 
 .two-col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .two-col .panel{margin:0}
 .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.filter-input{min-width:250px;max-width:340px;padding:8px 12px}
 .forgot-link{margin-left:auto}
 
 .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;border-radius:10px;border:1px solid var(--line)}
 table{border-collapse:collapse;width:100%;font-size:13px;white-space:nowrap}
 th,td{text-align:left;padding:11px 9px;border-bottom:1px solid var(--line);vertical-align:top}
 th{background:var(--surface-soft);color:#52657c;font-size:11px;text-transform:uppercase;letter-spacing:.5px}
-.num{text-align:right}
+tbody tr:not(.summary-row):not(.deduct-row):hover td{background:rgba(37,99,166,.035)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
 .inline-form{display:inline}
 .link{border:0;background:none;color:var(--blue);cursor:pointer;font-size:13px;font-weight:700;padding:0;text-decoration:none}
 .danger{color:#b13c35}
@@ -215,6 +217,7 @@ html[data-theme="dark"] .danger{color:#ff9e95}
 html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea{background:#0e1b2c;color:#e5edf8;border-color:#3a506a}
 html[data-theme="dark"] input:disabled{background:#162438;color:#93a6be}
 html[data-theme="dark"] th{background:#1b2d43;color:#c1d1e5}
+html[data-theme="dark"] tbody tr:not(.summary-row):not(.deduct-row):hover td{background:rgba(121,183,243,.07)}
 html[data-theme="dark"] .note{background:#172d46;color:#d6e7fa;border-left-color:#589be6}
 html[data-theme="dark"] .metric.accent{background:linear-gradient(135deg,#1b3551,#17283e);border-color:#35516e}
 html[data-theme="dark"] .breakdown-box,html[data-theme="dark"] .pw-checklist,html[data-theme="dark"] .extract-card{background:#182a40;border-color:#3a506a}
@@ -291,7 +294,8 @@ html[data-theme="dark"] .flash.error{background:#3b211f;color:#ffd7d0;border-col
   .estimator-layout .activity-tab{flex:0 0 auto;min-width:158px}
   input,select,textarea{font-size:16px}
   .auth-card{margin:16px auto !important}
-  .project-title .actions{width:100%}
+  .project-title .actions,.section-head .actions{width:100%}
+  .filter-input{min-width:0;max-width:100%;width:100%}
 }
 
 /* Small phones */

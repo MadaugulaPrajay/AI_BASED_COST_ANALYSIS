@@ -2278,6 +2278,53 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("Public Read-Only Demo loaded (AI features require sign-in).", "success")
         return redirect(url_for("public_demo"))
 
+    def _build_portfolio_summary(project_cards: list[dict]) -> dict | None:
+        if not project_cards:
+            return None
+        total_area = sum(c["totals"]["total_built_up_area"] for c in project_cards)
+        total_direct = sum(c["totals"]["subtotal"] for c in project_cards)
+        total_grand = sum(c["totals"]["grand_total"] for c in project_cards)
+        total_markups_tax = total_grand - total_direct
+        total_items = sum(len(c["project"].items) for c in project_cards)
+        weighted_rate_sqm = round(total_grand / total_area, 2) if total_area > 0 else 0.0
+
+        by_type_map: dict[str, dict] = {}
+        for card in project_cards:
+            btype = card["project"].building_type or "Other"
+            bucket = by_type_map.setdefault(
+                btype, {"building_type": btype, "count": 0, "area_m2": 0.0, "grand_total": 0.0}
+            )
+            bucket["count"] += 1
+            bucket["area_m2"] += card["totals"]["total_built_up_area"]
+            bucket["grand_total"] += card["totals"]["grand_total"]
+
+        by_type = sorted(by_type_map.values(), key=lambda x: x["grand_total"], reverse=True)
+        for row in by_type:
+            row["share_pct"] = round((row["grand_total"] * 100.0 / total_grand), 1) if total_grand > 0 else 0.0
+
+        top_projects = sorted(project_cards, key=lambda c: c["totals"]["grand_total"], reverse=True)[:8]
+        chart_json = json.dumps(
+            {
+                "type": "hbar",
+                "title": "Portfolio Cost Comparison by Project",
+                "items": [
+                    {"label": c["project"].name, "value": round(float(c["totals"]["grand_total"]), 2)}
+                    for c in top_projects
+                ],
+            }
+        )
+        return {
+            "project_count": len(project_cards),
+            "total_items": total_items,
+            "total_area": round(total_area, 2),
+            "total_direct": round(total_direct, 2),
+            "total_markups_tax": round(total_markups_tax, 2),
+            "total_grand": round(total_grand, 2),
+            "weighted_rate_sqm": weighted_rate_sqm,
+            "by_type": by_type,
+            "chart_json": chart_json,
+        }
+
     @application.route("/")
     def index():
         user = getattr(g, "current_user", None)
@@ -2287,6 +2334,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             return render_template(
                 "index.html",
                 project_cards=[],
+                portfolio=None,
                 demo_project=demo_proj,
                 demo_totals=demo_totals,
             )
@@ -2298,11 +2346,13 @@ def create_app(test_config: dict | None = None) -> Flask:
         project_cards = [
             {"project": project, "totals": project_totals(project)} for project in projects
         ]
+        portfolio = _build_portfolio_summary(project_cards)
         unused_recovery_codes = UserRecoveryCode.query.filter_by(user_id=user.id, used_at=None).count()
         generated_codes = session.pop("_new_recovery_codes", None)
         return render_template(
             "index.html",
             project_cards=project_cards,
+            portfolio=portfolio,
             demo_project=None,
             demo_totals=None,
             unused_recovery_codes=unused_recovery_codes,

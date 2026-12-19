@@ -35,13 +35,84 @@
     <a class="button primary" href="{{ url_for('new_project') }}">＋ Create project</a>
   </div>
 </section>
-<div class="section-head"><h2>Your projects</h2><span class="muted">{{ project_cards|length }} project(s)</span></div>
+{% if portfolio %}
+<div class="metrics" aria-label="Portfolio analytics overview">
+  <div class="metric">
+    <span>Active Projects</span>
+    <strong>{{ portfolio.project_count }}</strong>
+    <small>{{ portfolio.total_items }} total BOQ line item(s)</small>
+  </div>
+  <div class="metric">
+    <span>Total Built-Up Area</span>
+    <strong>{{ "{:,.2f}".format(portfolio.total_area) }} m²</strong>
+    <small>Combined floor area across portfolio</small>
+  </div>
+  <div class="metric accent">
+    <span>Combined Portfolio Estimate</span>
+    <strong>₹{{ "{:,.2f}".format(portfolio.total_grand) }}</strong>
+    <small>
+      {% if portfolio.total_area > 0 %}
+        Weighted avg ₹{{ "{:,.2f}".format(portfolio.weighted_rate_sqm) }}/m²
+      {% else %}
+        Includes markups &amp; GST
+      {% endif %}
+    </small>
+  </div>
+  <div class="metric">
+    <span>Direct vs. Markups &amp; Tax</span>
+    <strong>₹{{ "{:,.0f}".format(portfolio.total_direct) }}</strong>
+    <small>+ ₹{{ "{:,.0f}".format(portfolio.total_markups_tax) }} contingency, OH, profit &amp; GST</small>
+  </div>
+</div>
+
+<div class="two-col" style="margin-bottom:22px">
+  <section class="panel">
+    <p class="eyebrow">PORTFOLIO ANALYTICS · PROJECT COST SHARE</p>
+    <h2>Estimated Cost by Project</h2>
+    <div data-chart='{{ portfolio.chart_json }}'></div>
+  </section>
+  <section class="panel">
+    <p class="eyebrow">PORTFOLIO MIX · BUILDING CLASSIFICATION</p>
+    <h2>Breakdown by Building Type</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Building Type</th><th class="num">Projects</th><th class="num">Area (m²)</th><th class="num">Estimate (₹)</th><th class="num">Share</th></tr>
+        </thead>
+        <tbody>
+          {% for row in portfolio.by_type %}
+          <tr>
+            <td><strong>{{ row.building_type }}</strong></td>
+            <td class="num">{{ row.count }}</td>
+            <td class="num">{{ "{:,.2f}".format(row.area_m2) }}</td>
+            <td class="num">₹{{ "{:,.0f}".format(row.grand_total) }}</td>
+            <td class="num">{{ "%.1f"|format(row.share_pct) }}%</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endif %}
+
+<div class="section-head">
+  <div>
+    <h2>Your projects</h2>
+    <span class="muted small" id="project-visible-count">{{ project_cards|length }} project(s)</span>
+  </div>
+  {% if project_cards %}
+  <div class="actions">
+    <input id="project-filter" class="filter-input" type="search" placeholder="Filter by project, location, or type…" aria-label="Filter projects">
+  </div>
+  {% endif %}
+</div>
 {% if project_cards %}
-<div class="project-grid">
+<div class="project-grid" id="project-grid">
 {% for entry in project_cards %}
   {% set project = entry.project %}
   {% set totals = entry.totals %}
-  <div class="project-card">
+  <div class="project-card" data-search="{{ (project.name ~ ' ' ~ (project.location or '') ~ ' ' ~ (project.building_type or ''))|lower }}">
     <div>
       <span class="eyebrow">PROJECT #{{ project.id }} · {{ project.location or "LOCATION NOT SET" }}</span>
       <a class="card-title" href="{{ url_for('project_detail', project_id=project.id) }}">

@@ -168,5 +168,27 @@
       recConfPw.addEventListener("input", updatePwChecklist);
       updatePwChecklist();
     }
+
+    // Live dashboard project filter (CSP-safe)
+    var projFilter = document.getElementById("project-filter");
+    var projGrid = document.getElementById("project-grid");
+    var projCountLbl = document.getElementById("project-visible-count");
+    if (projFilter && projGrid) {
+      var filterCards = function () {
+        var q = (projFilter.value || "").trim().toLowerCase();
+        var cards = projGrid.querySelectorAll(".project-card[data-search]");
+        var shown = 0;
+        cards.forEach(function (card) {
+          var hay = card.getAttribute("data-search") || "";
+          var match = !q || hay.indexOf(q) !== -1;
+          card.style.display = match ? "" : "none";
+          if (match) shown += 1;
+        });
+        if (projCountLbl) {
+          projCountLbl.textContent = q ? shown + " of " + cards.length + " project(s)" : cards.length + " project(s)";
+        }
+      };
+      projFilter.addEventListener("input", filterCards);
+    }
   });
 })();
