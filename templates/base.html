@@ -5,14 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}BuildCost{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=3">
 </head>
 <body>
+<a class="skip-link" href="#main-content">Skip to content</a>
 <header class="topbar">
   <a class="brand" href="{{ url_for('index') }}">BuildCost <span>ESTIMATION SUITE</span></a>
-  <button type="button" class="nav-toggle" id="nav-toggle" aria-controls="main-nav" aria-expanded="false" aria-label="Toggle navigation menu">
-    <span></span><span></span><span></span>
-  </button>
   <nav id="main-nav" class="main-nav">
     {% if current_user %}
       <a href="{{ url_for('index') }}">Projects</a>
@@ -37,8 +35,17 @@
       {% endif %}
     {% endif %}
   </nav>
+  <div class="topbar-actions">
+    <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Switch to dark mode" aria-pressed="false" title="Toggle colour theme">
+      <span class="theme-icon" aria-hidden="true">◐</span>
+      <span class="theme-label">Theme</span>
+    </button>
+    <button type="button" class="nav-toggle" id="nav-toggle" aria-controls="main-nav" aria-expanded="false" aria-label="Toggle navigation menu">
+      <span></span><span></span><span></span>
+    </button>
+  </div>
 </header>
-<main class="container">
+<main class="container" id="main-content">
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% if messages %}{% for category, message in messages %}
       <div class="flash {{ category }}">{{ message }}</div>
@@ -47,7 +54,7 @@
   {% block content %}{% endblock %}
 </main>
 <footer>Academic prototype · Verify measurements and rates before professional use</footer>
-<script src="{{ url_for('static', filename='js/app_common.js') }}"></script>
+<script src="{{ url_for('static', filename='js/app_common.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/charts.js') }}"></script>
 </body>
 </html>

@@ -203,7 +203,9 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
         assert resp.status_code == 200, path
         assert b'name="viewport" content="width=device-width, initial-scale=1"' in resp.data
         assert b'id="nav-toggle"' in resp.data
+        assert b'id="theme-toggle"' in resp.data
         assert b'id="main-nav"' in resp.data
+        assert b'id="main-content"' in resp.data
         assert b"grid-column:span 2" not in resp.data
 
     for path in [
@@ -222,6 +224,7 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
         assert resp.status_code == 200, path
         assert b'name="viewport" content="width=device-width, initial-scale=1"' in resp.data
         assert b'id="nav-toggle"' in resp.data
+        assert b'id="theme-toggle"' in resp.data
         assert b'id="main-nav"' in resp.data
         assert b"grid-column:span 2" not in resp.data
 
@@ -234,10 +237,16 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
         b"@media(max-width:480px)",
         b".nav-toggle",
         b".main-nav.is-open",
+        b".topbar-actions",
         b".span-2",
         b".code-grid-2",
         b".code-grid-3",
         b".table-wrap",
+        b'html[data-theme="dark"]',
+        b'html[data-theme="dark"] .recovery-step',
+        b'html[data-theme="dark"] .code-pill',
+        b'html[data-theme="dark"] .chart-lbl',
+        b"prefers-reduced-motion",
     ]:
         assert marker in css_resp.data
 
@@ -245,6 +254,8 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
     assert js_resp.status_code == 200
     assert b"nav-toggle" in js_resp.data
     assert b"main-nav" in js_resp.data
+    assert b"theme-toggle" in js_resp.data
+    assert b"buildcost-theme" in js_resp.data
 
 
 def test_user_profile_edit_and_username_change_security(viva_app):

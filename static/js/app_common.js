@@ -1,5 +1,37 @@
 (function () {
+  // Apply persisted light/dark preference immediately (CSP-safe) to minimize paint flash
+  try {
+    var savedTheme = window.localStorage.getItem("buildcost-theme");
+    if (savedTheme === "dark" || savedTheme === "light") {
+      document.documentElement.setAttribute("data-theme", savedTheme);
+    }
+  } catch (e) { /* Storage may be unavailable in private browsing. */ }
+
   document.addEventListener("DOMContentLoaded", function () {
+    // Accessible Light / Dark theme toggle
+    var themeToggle = document.getElementById("theme-toggle");
+    if (themeToggle) {
+      var updateThemeButton = function () {
+        var dark = document.documentElement.getAttribute("data-theme") === "dark";
+        themeToggle.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
+        themeToggle.setAttribute("aria-pressed", dark ? "true" : "false");
+        themeToggle.setAttribute("title", dark ? "Switch to light mode" : "Switch to dark mode");
+        var icon = themeToggle.querySelector(".theme-icon");
+        if (icon) icon.textContent = dark ? "☀" : "◐";
+        var lbl = themeToggle.querySelector(".theme-label");
+        if (lbl) lbl.textContent = dark ? "Light" : "Dark";
+      };
+      themeToggle.addEventListener("click", function () {
+        var dark = document.documentElement.getAttribute("data-theme") !== "dark";
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        try {
+          window.localStorage.setItem("buildcost-theme", dark ? "dark" : "light");
+        } catch (e) { /* Ignore unavailable storage. */ }
+        updateThemeButton();
+      });
+      updateThemeButton();
+    }
+
     // Responsive navigation drawer toggle (CSP-safe)
     var navToggle = document.getElementById("nav-toggle");
     var mainNav = document.getElementById("main-nav");
