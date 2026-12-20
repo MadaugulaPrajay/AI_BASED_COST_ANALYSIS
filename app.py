@@ -577,6 +577,199 @@ class PasswordResetToken(db.Model):
     )
 
 
+# ---------- BUILDING DESIGN, BIM & VISUALIZATION TABLES (ADDITIVE PHASES 1-10) ----------
+
+
+class SiteSurvey(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True)
+    category = db.Column(db.String(40), default="Residential", nullable=False)
+    plot_length_m = db.Column(db.Float, nullable=True)
+    plot_width_m = db.Column(db.Float, nullable=True)
+    road_width_m = db.Column(db.Float, nullable=True)
+    north_direction = db.Column(db.String(32), default="Unknown", nullable=False)
+    proposed_floors = db.Column(db.Integer, default=3, nullable=False)
+    intended_use = db.Column(db.String(160), default="", nullable=False)
+    soil_type = db.Column(db.String(120), default="", nullable=False)
+    setback_front_m = db.Column(db.Float, nullable=True)
+    setback_rear_m = db.Column(db.Float, nullable=True)
+    setback_side_m = db.Column(db.Float, nullable=True)
+    image_paths_json = db.Column(db.Text, default="[]", nullable=False)
+    ai_observations_json = db.Column(db.Text, default="{}", nullable=False)
+    unknowns_json = db.Column(db.Text, default="[]", nullable=False)
+    status = db.Column(db.String(20), default="draft", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref("site_surveys", lazy=True, cascade="all, delete-orphan", order_by="SiteSurvey.id.desc()"),
+    )
+
+
+class BuildingModelVersion(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True)
+    site_survey_id = db.Column(db.Integer, db.ForeignKey("site_survey.id", ondelete="SET NULL"), nullable=True)
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    version_num = db.Column(db.Integer, default=1, nullable=False)
+    design_status = db.Column(db.String(20), default="preliminary", nullable=False)
+    model_json = db.Column(db.Text, default="{}", nullable=False)
+    nbc_far_check_json = db.Column(db.Text, default="{}", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "building_model_versions",
+            lazy=True,
+            cascade="all, delete-orphan",
+            order_by="BuildingModelVersion.version_num.desc()",
+        ),
+    )
+    floors = db.relationship(
+        "BuildingFloor",
+        backref="model_version",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="BuildingFloor.level_index",
+    )
+    materials = db.relationship(
+        "BuildingMaterial",
+        backref="model_version",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="BuildingMaterial.id",
+    )
+    elements = db.relationship(
+        "BuildingElement",
+        backref="model_version",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="BuildingElement.id",
+    )
+    assumptions = db.relationship(
+        "DesignAssumption",
+        backref="model_version",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="DesignAssumption.id",
+    )
+
+
+class BuildingFloor(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    level_index = db.Column(db.Integer, default=0, nullable=False)
+    name = db.Column(db.String(60), default="Ground Floor", nullable=False)
+    elevation_m = db.Column(db.Float, default=0.0, nullable=False)
+    floor_height_m = db.Column(db.Float, default=3.0, nullable=False)
+    slab_thickness_m = db.Column(db.Float, default=0.15, nullable=False)
+    area_m2 = db.Column(db.Float, default=0.0, nullable=False)
+
+    rooms = db.relationship(
+        "BuildingRoom",
+        backref="floor",
+        lazy=True,
+        cascade="all, delete-orphan",
+        order_by="BuildingRoom.id",
+    )
+
+
+class BuildingRoom(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    floor_id = db.Column(db.Integer, db.ForeignKey("building_floor.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = db.Column(db.String(80), nullable=False)
+    usage_type = db.Column(db.String(40), default="living", nullable=False)
+    x_m = db.Column(db.Float, default=0.0, nullable=False)
+    y_m = db.Column(db.Float, default=0.0, nullable=False)
+    width_m = db.Column(db.Float, default=0.0, nullable=False)
+    length_m = db.Column(db.Float, default=0.0, nullable=False)
+    area_m2 = db.Column(db.Float, default=0.0, nullable=False)
+
+
+class BuildingMaterial(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name = db.Column(db.String(80), nullable=False)
+    category = db.Column(db.String(60), default="Concrete", nullable=False)
+    concrete_grade = db.Column(db.String(40), default="", nullable=False)
+    steel_grade = db.Column(db.String(40), default="", nullable=False)
+    specs_json = db.Column(db.Text, default="{}", nullable=False)
+
+
+class BuildingElement(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    floor_id = db.Column(db.Integer, db.ForeignKey("building_floor.id", ondelete="SET NULL"), nullable=True)
+    ifc_guid = db.Column(db.String(40), default="", nullable=False)
+    element_type = db.Column(db.String(30), nullable=False, index=True)
+    geometry_json = db.Column(db.Text, default="{}", nullable=False)
+    material_spec_id = db.Column(db.Integer, db.ForeignKey("building_material.id", ondelete="SET NULL"), nullable=True)
+    linked_boq_item_id = db.Column(db.Integer, db.ForeignKey("estimate_item.id", ondelete="SET NULL"), nullable=True)
+
+
+class DesignAssumption(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    field_key = db.Column(db.String(80), nullable=False)
+    assumption_text = db.Column(db.String(250), nullable=False)
+    source = db.Column(db.String(30), default="nbc_default", nullable=False)
+    approved = db.Column(db.Boolean, default=False, nullable=False)
+    approved_at = db.Column(db.DateTime, nullable=True)
+
+
+class DesignFile(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="SET NULL"), nullable=True
+    )
+    file_kind = db.Column(db.String(30), nullable=False)
+    stored_path = db.Column(db.String(255), nullable=False)
+    sha256 = db.Column(db.String(64), default="", nullable=False)
+    byte_size = db.Column(db.Integer, default=0, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref("design_files", lazy=True, cascade="all, delete-orphan", order_by="DesignFile.id.desc()"),
+    )
+
+
+class VisualizationJob(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="SET NULL"), nullable=True
+    )
+    job_kind = db.Column(db.String(30), nullable=False)
+    provider = db.Column(db.String(60), default="local", nullable=False)
+    status = db.Column(db.String(20), default="queued", nullable=False)
+    prompt_summary = db.Column(db.String(300), default="", nullable=False)
+    result_file_id = db.Column(db.Integer, db.ForeignKey("design_file.id", ondelete="SET NULL"), nullable=True)
+    error_message = db.Column(db.String(300), default="", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    completed_at = db.Column(db.DateTime, nullable=True)
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "visualization_jobs", lazy=True, cascade="all, delete-orphan", order_by="VisualizationJob.id.desc()"
+        ),
+    )
+
+
 def allowed_file(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
@@ -1325,6 +1518,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         reset_endpoint_rate_limits()
 
     Path(application.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
+    design_upload_dir = Path(application.config["UPLOAD_DIR"]) / "design_studio"
+    design_upload_dir.mkdir(parents=True, exist_ok=True)
+    application.config["DESIGN_STUDIO_UPLOAD_DIR"] = design_upload_dir
     db.init_app(application)
     csrf = CSRFProtect(application)
     sec_logger = configure_security_logging(application)

@@ -106,10 +106,11 @@ The application currently accepts `.xlsx` files only.
 ├── gemini_service.py        # Google Gen AI SDK (google-genai) assistant & structured extraction
 ├── ai_tools.py              # Allowlisted deterministic tool functions for Gemini function calling
 ├── demo_data.py             # 2-Storey Villa + Parking & Swimming Pool demonstration seeder
+├── design_studio/           # Modular Building Design, Site AI, BIM/IFC & 3D/AR scaffolding (Phase 1)
 ├── data/                    # Normative residential cost benchmark CSV
 ├── templates/               # Jinja2 HTML views
-├── static/                  # CSS, CSP-safe JS (including SVG charts), sample Excel template
-├── tests/                   # Pytest verification suite (65 tests covering Stages 1–8, Planning, Security, Profile & Responsive UI)
+├── static/                  # CSS, CSP-safe JS (SVG charts, theme toggle), vendored assets, Excel template
+├── tests/                   # Pytest verification suite (70 tests covering Stages 1–8, Planning, Security, Profile & Design Studio)
 ├── .env.example             # Environment variable template (copy to .env)
 ├── .gitignore               # Excludes .env, .venv, construction.db, uploads/*
 └── requirements.txt
