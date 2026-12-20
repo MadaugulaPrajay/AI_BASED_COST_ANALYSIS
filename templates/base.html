@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token() }}">
   <title>{% block title %}BuildCost{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=5">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=6">
 </head>
 <body>
 <div class="blueprint-backdrop" aria-hidden="true">
@@ -113,25 +113,25 @@
   <a class="brand" href="{{ url_for('index') }}">BuildCost <span>ESTIMATION SUITE</span></a>
   <nav id="main-nav" class="main-nav">
     {% if current_user %}
-      <a href="{{ url_for('index') }}">Projects</a>
-      <a href="{{ url_for('new_project') }}">New project</a>
-      <a href="{{ url_for('assistant_shortcut') }}">Chat with AI</a>
-      <a href="{{ url_for('account_profile') }}">Profile</a>
-      <a href="{{ url_for('change_password') }}">Password</a>
+      <a class="{{ 'is-active' if request.endpoint == 'index' else '' }}" href="{{ url_for('index') }}">Projects</a>
+      <a class="{{ 'is-active' if request.endpoint == 'new_project' else '' }}" href="{{ url_for('new_project') }}">New project</a>
+      <a class="nav-ai {{ 'is-active' if request.endpoint in ('assistant_shortcut', 'ai_assistant') else '' }}" href="{{ url_for('assistant_shortcut') }}">Chat with AI</a>
+      <a class="{{ 'is-active' if request.endpoint == 'account_profile' else '' }}" href="{{ url_for('account_profile') }}">Profile</a>
+      <a class="{{ 'is-active' if request.endpoint == 'change_password' else '' }}" href="{{ url_for('change_password') }}">Password</a>
       {% if current_user.role == 'admin' %}
-        <a href="{{ url_for('admin_users') }}">Admin</a>
+        <a class="{{ 'is-active' if request.endpoint == 'admin_users' else '' }}" href="{{ url_for('admin_users') }}">Admin</a>
       {% endif %}
       <a class="badge badge-link" href="{{ url_for('account_profile') }}">{{ current_user.username }} ({{ current_user.role }})</a>
       <form class="inline-form" method="post" action="{{ url_for('logout') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="link" type="submit">Logout</button>
+        <button class="link nav-logout" type="submit">Logout</button>
       </form>
     {% else %}
-      <a href="{{ url_for('public_demo') }}">Public Demo</a>
-      <a href="{{ url_for('login') }}">Sign In</a>
-      <a href="{{ url_for('register') }}">Register</a>
+      <a class="{{ 'is-active' if request.endpoint == 'public_demo' else '' }}" href="{{ url_for('public_demo') }}">Public Demo</a>
+      <a class="{{ 'is-active' if request.endpoint == 'login' else '' }}" href="{{ url_for('login') }}">Sign In</a>
+      <a class="{{ 'is-active' if request.endpoint == 'register' else '' }}" href="{{ url_for('register') }}">Register</a>
       {% if not admin_exists %}
-        <a href="{{ url_for('setup_admin') }}">Admin Setup</a>
+        <a class="{{ 'is-active' if request.endpoint == 'setup_admin' else '' }}" href="{{ url_for('setup_admin') }}">Admin Setup</a>
       {% endif %}
     {% endif %}
   </nav>

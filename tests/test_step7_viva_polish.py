@@ -248,6 +248,9 @@ def test_responsive_layout_and_mobile_navigation_assets(viva_app):
         b'html[data-theme="dark"] .recovery-step',
         b'html[data-theme="dark"] .code-pill',
         b'html[data-theme="dark"] .chart-lbl',
+        b"nav a.is-active",
+        b"nav a.nav-ai",
+        b"nav .nav-logout",
         b"prefers-reduced-motion",
     ]:
         assert marker in css_resp.data
