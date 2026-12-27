@@ -96,6 +96,64 @@ def get_boq_summary(project) -> dict[str, Any]:
     }
 
 
+def get_bim_vastu_and_services_context(project) -> dict[str, Any]:
+    """Return verified SQLite SiteSurvey, VastuAssessment, BuildingModelVersion & BuildingServices summary."""
+    import json
+
+    surveys = list(getattr(project, "site_surveys", []) or [])
+    vastus = list(getattr(project, "vastu_assessments", []) or [])
+    versions = list(getattr(project, "building_model_versions", []) or [])
+    services = list(getattr(project, "building_services_plans", []) or [])
+
+    out: dict[str, Any] = {
+        "has_site_survey": bool(surveys),
+        "has_vastu_assessment": bool(vastus),
+        "has_bim_model": bool(versions),
+        "has_services_plan": bool(services),
+    }
+    if surveys:
+        sv = surveys[0]
+        out["site_survey"] = {
+            "category": sv.category,
+            "road_direction": getattr(sv, "road_direction", "north"),
+            "plot_length_m": sv.plot_length_m,
+            "plot_width_m": sv.plot_width_m,
+            "proposed_floors": sv.proposed_floors,
+            "soil_type": sv.soil_type or "Pending investigation",
+            "seepage_observed": bool(getattr(sv, "seepage_observed", False)),
+            "warnings": json.loads(sv.unknowns_json or "[]"),
+        }
+    if vastus:
+        va = vastus[0]
+        parsed_v = json.loads(va.mandala_findings_json or "{}")
+        out["vastu"] = {
+            "tradition": va.tradition,
+            "zone_resolution": va.zone_resolution,
+            "road_direction": va.road_direction,
+            "entrance_direction": va.entrance_direction,
+            "summary": parsed_v.get("summary", {}),
+            "conflicts": json.loads(va.conflicts_json or "[]"),
+        }
+    if versions:
+        mv = versions[0]
+        out["bim_revision"] = {
+            "version_num": mv.version_num,
+            "design_status": mv.design_status,
+            "area_and_far": json.loads(mv.nbc_far_check_json or "{}"),
+        }
+    if services:
+        sp = services[0]
+        out["building_services"] = {
+            "occupancy": sp.occupancy_count,
+            "lpcd_rate": sp.lpcd_rate,
+            "water": json.loads(sp.water_json or "{}").get("ugt_sump", {}),
+            "electrical": json.loads(sp.electrical_json or "{}").get("maximum_demand_kw"),
+            "sewage_litres_per_day": json.loads(sp.sewage_json or "{}").get("sewage_flow_litres_per_day"),
+            "stormwater_runoff_m3_hr": json.loads(sp.stormwater_json or "{}").get("runoff_m3_per_hour"),
+        }
+    return out
+
+
 def get_measurement_breakdown(project, item_id: int | None = None) -> dict[str, Any]:
     """Return detailed IS 1200 Measurement Book rows and formulas for the project or one item."""
     target_items = project.items
@@ -362,6 +420,7 @@ ALLOWED_TOOL_NAMES = frozenset(
         "get_material_and_labour_requirements",
         "compare_local_vs_sor_rates",
         "preview_quantity_calculation",
+        "get_bim_vastu_and_services_context",
     }
 )
 
@@ -384,6 +443,8 @@ def execute_allowed_tool(project, tool_name: str, args: dict[str, Any] | None = 
         return get_material_and_labour_requirements(project)
     if tool_name == "compare_local_vs_sor_rates":
         return compare_local_vs_sor_rates(project)
+    if tool_name == "get_bim_vastu_and_services_context":
+        return get_bim_vastu_and_services_context(project)
     if tool_name == "preview_quantity_calculation":
         return preview_quantity_calculation(
             str(safe_args.get("activity_key") or ""),

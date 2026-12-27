@@ -135,7 +135,11 @@
         <tr>
           <td>
             <strong>{{ row.item.description }}</strong>
-            <div class="small muted">{{ row.rate_analysis.template_name }}</div>
+            <div class="small muted">
+              {{ row.rate_analysis.template_name }}
+              {% if row.rate_analysis.rate_source_label %}· {{ row.rate_analysis.rate_source_label }}{% endif %}
+              {% if row.rate_analysis.rate_edition_date %}({{ row.rate_analysis.rate_edition_date }}){% endif %}
+            </div>
           </td>
           <td class="num">{{ "%.3f"|format(row.item.quantity) }}</td>
           <td>{{ row.item.unit }}</td>
@@ -171,8 +175,15 @@
 
 <section class="panel">
   <div class="section-head" style="margin-top:0">
-    <h2>3. Project material, labour &amp; equipment rate library</h2>
-    <span class="muted">Saving rates automatically recalculates all linked Rate Analyses and BOQ rates</span>
+    <div>
+      <h2>3. Project material, labour &amp; equipment rate library</h2>
+      <span class="muted">Saving rates automatically recalculates all linked Rate Analyses &amp; BOQ rates (supports dated Andhra Pradesh SSR &amp; supplier quotations)</span>
+    </div>
+    <form class="inline-form" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="tag_ap_sor">
+      <button class="button" type="submit">Label AP SSR Source Metadata →</button>
+    </form>
   </div>
   <form method="post" class="stack">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -187,7 +198,9 @@
             <th>Status</th>
             <th>Local Market Rate (₹)</th>
             <th>SOR Rate (₹)</th>
-            <th>SOR Reference / Source</th>
+            <th>SOR / Rate Source Label</th>
+            <th>Effective Date</th>
+            <th>Supplier Quote Ref</th>
           </tr>
         </thead>
         <tbody>
@@ -201,9 +214,11 @@
                 {{ "Demo Rate" if res.is_demo_rate else "User Entered" }}
               </span>
             </td>
-            <td><input type="number" name="local_rate_{{ res.id }}" min="0" step="0.01" value="{{ res.local_rate }}" style="width:120px" required></td>
-            <td><input type="number" name="sor_rate_{{ res.id }}" min="0" step="0.01" value="{{ res.sor_rate }}" style="width:120px" required></td>
-            <td><input name="sor_ref_{{ res.id }}" maxlength="140" value="{{ res.sor_reference }}" style="min-width:230px"></td>
+            <td><input type="number" name="local_rate_{{ res.id }}" min="0" step="0.01" value="{{ res.local_rate }}" style="width:110px" required></td>
+            <td><input type="number" name="sor_rate_{{ res.id }}" min="0" step="0.01" value="{{ res.sor_rate }}" style="width:110px" required></td>
+            <td><input name="sor_ref_{{ res.id }}" maxlength="140" value="{{ res.rate_source_label or res.sor_reference }}" style="min-width:190px"></td>
+            <td><input type="date" name="rate_date_{{ res.id }}" value="{{ res.rate_edition_date or '' }}"></td>
+            <td><input name="quote_ref_{{ res.id }}" maxlength="120" value="{{ res.quotation_ref or '' }}" placeholder="e.g. Quote #102"></td>
           </tr>
           {% endfor %}
         </tbody>

@@ -3,6 +3,7 @@ from functools import wraps
 import hashlib
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import uuid
@@ -129,6 +130,11 @@ from design_studio.building_3d import (
 from design_studio.building_services import (
     compute_services_schedule,
     derive_default_services_inputs,
+)
+from design_studio.estimation_bridge import (
+    preview_model_cost_takeoff,
+    summarize_estimable_elements,
+    sync_building_model_to_boq,
 )
 from design_studio.structural_analysis import run_preliminary_checks
 from design_studio.floor_plan import (
@@ -3240,11 +3246,27 @@ def create_app(test_config: dict | None = None) -> Flask:
                     flash(f"Added custom resource '{rname}'.", "success")
                     return redirect(url_for("project_resources", project_id=project.id))
 
+                if action == "tag_ap_sor":
+                    today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                    for res in project.resource_rates:
+                        res.rate_source_label = "Andhra Pradesh SSR (Enter Verified Circle Rate)"
+                        res.rate_edition_date = res.rate_edition_date or today_iso
+                        res.sor_reference = res.rate_source_label
+                    for item in project.items:
+                        if item.rate_analysis:
+                            item.rate_analysis.rate_source_label = "Andhra Pradesh SSR (Enter Verified Circle Rate)"
+                            item.rate_analysis.rate_edition_date = item.rate_analysis.rate_edition_date or today_iso
+                    db.session.commit()
+                    flash("Applied configurable dated Andhra Pradesh SSR labels; enter your official circle rates below.", "success")
+                    return redirect(url_for("project_resources", project_id=project.id))
+
                 # Default: save all editable project resource rates and cascade to RateAnalysis components
                 for res in project.resource_rates:
                     l_raw = request.form.get(f"local_rate_{res.id}")
                     s_raw = request.form.get(f"sor_rate_{res.id}")
                     ref_raw = (request.form.get(f"sor_ref_{res.id}") or "").strip()
+                    date_raw = (request.form.get(f"rate_date_{res.id}") or "").strip()
+                    quote_raw = (request.form.get(f"quote_ref_{res.id}") or "").strip()
                     new_local = safe_float(l_raw, f"{res.resource_name} local rate", min_value=0.0)
                     new_sor = safe_float(s_raw, f"{res.resource_name} SOR rate", min_value=0.0)
                     changed = (
@@ -3256,11 +3278,19 @@ def create_app(test_config: dict | None = None) -> Flask:
                     res.sor_rate = new_sor
                     if ref_raw:
                         res.sor_reference = ref_raw[:140]
+                        res.rate_source_label = ref_raw[:140]
+                    if date_raw:
+                        res.rate_edition_date = date_raw[:30]
+                    res.quotation_ref = quote_raw[:120]
                     if changed:
                         res.is_demo_rate = False
 
                     for item in project.items:
                         if item.rate_analysis:
+                            if date_raw:
+                                item.rate_analysis.rate_edition_date = date_raw[:30]
+                            if ref_raw:
+                                item.rate_analysis.rate_source_label = ref_raw[:140]
                             for comp in item.rate_analysis.components:
                                 if comp.resource_key == res.resource_key:
                                     comp.local_rate = new_local
@@ -6627,6 +6657,122 @@ def create_app(test_config: dict | None = None) -> Flask:
             as_attachment=True,
             download_name=f"AI_BIM_Project_{project.id}.ifc",
             mimetype="application/x-step",
+        )
+
+    @application.route("/projects/<int:project_id>/cost-bridge", methods=["GET", "POST"])
+    @login_required
+    def project_cost_bridge(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, active_ver, latest_survey, bm = _resolve_planner_revision(project)
+        latest_plan = BuildingServicesPlan.query.filter_by(project_id=project.id).order_by(
+            BuildingServicesPlan.id.desc()
+        ).first()
+        services_ctx = dict(bm.services_summary or {})
+        if latest_plan and not services_ctx:
+            try:
+                w_d = json.loads(latest_plan.water_json or "{}")
+                e_d = json.loads(latest_plan.electrical_json or "{}")
+                services_ctx = {
+                    "ugt_litres": w_d.get("ugt_sump", {}).get("capacity_litres", 3000.0),
+                    "oht_litres": w_d.get("oht_tank", {}).get("capacity_litres", 1500.0),
+                    "oht_weight_kn": w_d.get("oht_tank", {}).get("water_weight_kn", 15.0),
+                    "pump_kw": w_d.get("pump_sizing", {}).get("motor_kw", 0.75),
+                    "connected_load_kw": e_d.get("connected_load_kw", 12.0),
+                }
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        sbc_val = latest_survey.soil_bearing_kpa if latest_survey else None
+        concrete_grade = "M25"
+        footing_side_m = 1.40
+        if bm.rooms or bm.slabs:
+            try:
+                s_chk = run_preliminary_checks(bm, soil_sbc_kpa=sbc_val, concrete_grade=concrete_grade)
+                req_a = float(s_chk["footing_check"]["req_area_m2"])
+                footing_side_m = round(max(1.1, math.sqrt(req_a)), 2)
+            except ValueError:
+                footing_side_m = 1.40
+
+        if request.method == "POST":
+            action = (request.form.get("action") or "sync_boq").strip()
+            try:
+                if action == "sync_boq":
+                    if not bm.rooms and not bm.slabs:
+                        raise DesignStudioValidationError("Generate a 2D/3D Building Layout before syncing to BOQ.")
+
+                    approve_flag = request.form.get("approve_assumptions") == "1"
+                    if approve_flag:
+                        bm.design_status = "approved"
+                        for a in bm.assumptions:
+                            a.approved = True
+                        if active_ver is not None:
+                            active_ver.design_status = "approved"
+                            active_ver.model_json = bm.model_dump_json()
+                            for ra_row in active_ver.assumptions:
+                                ra_row.approved = True
+
+                    rate_source = (request.form.get("rate_source") or "local").strip().lower()
+                    if rate_source not in ALLOWED_RATE_SOURCES:
+                        rate_source = "local"
+                    rate_label = (request.form.get("rate_source_label") or "").strip()[:140]
+                    rate_date = (request.form.get("rate_edition_date") or "").strip()[:30]
+                    c_grade = (request.form.get("concrete_grade") or "M25").strip()
+
+                    res = sync_building_model_to_boq(
+                        db,
+                        project,
+                        bm,
+                        EstimateItem=EstimateItem,
+                        MeasurementRow=MeasurementRow,
+                        BarBendingRow=BarBendingRow,
+                        apply_rate_template_fn=apply_rate_template_to_item,
+                        sync_item_fn=sync_item_from_measurement_rows,
+                        services_summary=services_ctx,
+                        footing_side_m=footing_side_m,
+                        concrete_grade=c_grade,
+                        rate_source=rate_source,
+                        rate_source_label=rate_label,
+                        rate_edition_date=rate_date,
+                        replace_existing_synced=True,
+                        require_approved=True,
+                    )
+                    db.session.commit()
+                    flash(
+                        f"Synchronized {res['items_synced']} BIM/Services BOQ items & {res['bbs_rows_synced']} BBS entries "
+                        f"({res['total_steel_kg']:.1f} kg steel) cleanly into Project BOQ, Measurement Book & Rate Analysis.",
+                        "success",
+                    )
+                    return redirect(url_for("project_cost_bridge", project_id=project.id))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(f"Cost Bridge blocked: {exc}", "error")
+
+        preview = None
+        bridge_status = summarize_estimable_elements(bm)
+        if bm.rooms or bm.slabs:
+            try:
+                preview = preview_model_cost_takeoff(
+                    bm,
+                    services_summary=services_ctx,
+                    footing_side_m=footing_side_m,
+                    concrete_grade=concrete_grade,
+                    allow_unapproved=True,
+                )
+            except ValueError:
+                preview = None
+
+        totals = project_totals(project)
+        aggregated = aggregate_project_resources(project.items)
+        return render_template(
+            "studio/cost_bridge.html",
+            project=project,
+            active_ver=active_ver,
+            bm=bm,
+            bridge_status=bridge_status,
+            preview=preview,
+            totals=totals,
+            aggregated=aggregated,
+            today_iso=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         )
 
     @application.cli.command("reset-password")

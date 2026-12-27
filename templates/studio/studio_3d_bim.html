@@ -18,6 +18,7 @@
     <a class="button primary" id="btn-download-glb" data-base-href="{{ url_for('project_studio_3d_glb', project_id=project.id) }}"
        href="{{ url_for('project_studio_3d_glb', project_id=project.id, theme=struct_inputs.theme) }}">Download 3D .GLB →</a>
     <a class="button primary" href="{{ url_for('project_studio_3d_ifc', project_id=project.id) }}">Export IFC4 BIM (.ifc) →</a>
+    <a class="button primary" href="{{ url_for('project_cost_bridge', project_id=project.id) }}">Sync BIM to BOQ &amp; BBS →</a>
     {% endif %}
   </div>
 </div>

@@ -111,13 +111,23 @@ def test_design_studio_module_registry_and_pending_phase_guards():
         export_ifc4_text(model)
     with pytest.raises(DesignStudioValidationError):
         run_preliminary_checks(model)
+    with pytest.raises(DesignStudioValidationError):
+        sync_building_model_to_boq(
+            db,
+            None,
+            model,
+            EstimateItem=EstimateItem,
+            MeasurementRow=None,
+            BarBendingRow=None,
+            apply_rate_template_fn=lambda *a, **kw: None,
+            sync_item_fn=lambda *a, **kw: None,
+        )
 
     for call in (
         lambda: create_render_job_spec(model),
         lambda: build_ar_viewer_manifest(1, 1),
         lambda: build_construction_animation_timeline(model),
         lambda: build_design_report_payload(model),
-        lambda: sync_building_model_to_boq(),
     ):
         with pytest.raises(DesignStudioPhasePendingError):
             call()

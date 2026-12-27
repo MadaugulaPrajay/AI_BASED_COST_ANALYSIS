@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% block title %}AI BIM VISION · Automatic BIM-to-BOQ Cost Bridge · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">AI BIM VISION · PHASE 6 AUTOMATIC QUANTITY, BBS &amp; COST BRIDGE</p>
+    <h1>{{ project.name }} — Automatic BIM &amp; Services Cost Bridge</h1>
+    <p class="muted">
+      Translates approved 2D/3D BIM geometry &amp; MEP Services schedules into BuildCost's verified IS 1200 Measurement Book,
+      IS 2502 Bar Bending Schedule, Resource Rate Analysis, and Structured BOQ.
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('project_studio_3d', project_id=project.id) }}">← 3D BIM &amp; Structural</a>
+    <a class="button" href="{{ url_for('project_resources', project_id=project.id) }}">AP SOR &amp; Supplier Rates →</a>
+    <a class="button primary" href="{{ url_for('structured_boq', project_id=project.id) }}">View Structured BOQ →</a>
+    <a class="button primary" href="{{ url_for('project_bbs', project_id=project.id) }}">View BBS Schedule →</a>
+  </div>
+</div>
+
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>Engineering Approval Gate:</strong> Syncing writes only tagged <code>[AI_BIM_SYNC]</code> quantities derived deterministically by Python IS 1200 / IS 2502 engines without altering custom manual BOQ lines. Unapproved preliminary concepts require explicit engineer confirmation below.
+</div>
+
+{% if not preview %}
+<section class="panel">
+  <h2>No 2D/3D Building Layout Found</h2>
+  <p class="muted">Open the <a href="{{ url_for('project_floor_planner', project_id=project.id) }}">2D Building Planner &amp; DXF Studio</a> first and generate or edit rooms before syncing to BOQ.</p>
+</section>
+{% else %}
+
+<div class="metrics">
+  <div class="metric">
+    <span>Model Status &amp; Approval</span>
+    <strong>{{ bm.design_status|upper }}</strong>
+    <small>{{ bridge_status.model_metrics.unapproved_assumptions }} unapproved assumption(s) · {{ "Ready" if bridge_status.ready_for_boq_sync else "Needs Confirmation" }}</small>
+  </div>
+  <div class="metric">
+    <span>Estimated BIM Direct Cost (Preview)</span>
+    <strong>₹{{ "{:,.2f}".format(preview.preview_direct_subtotal) }}</strong>
+    <small>{{ preview["items"]|length }} BOQ items · {{ preview.bbs_rows|length }} BBS bar entries</small>
+  </div>
+  <div class="metric">
+    <span>Live Project Grand Total (Incl. Markups/GST)</span>
+    <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
+    <small>Subtotal: ₹{{ "{:,.2f}".format(totals.subtotal) }} · Cost/m²: ₹{{ "{:,.2f}".format(totals.cost_per_sqm) }}</small>
+  </div>
+  <div class="metric accent">
+    <span>Steel &amp; Resources Linked</span>
+    <strong>{{ "%.1f"|format(preview.total_steel_kg) }} kg TMT Steel</strong>
+    <small>{{ aggregated.resources|length }} material/labour resource(s) analysed in BOQ</small>
+  </div>
+</div>
+
+<section class="panel">
+  <h2 style="margin-top:0">1. Configure Rate Basis, Approval Gate &amp; Sync to BOQ</h2>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="sync_boq">
+    <label>Active Rate Source Basis
+      <select name="rate_source">
+        <option value="local">Local Market / Supplier Rates</option>
+        <option value="sor">State SOR / Andhra Pradesh SSR Rates</option>
+      </select>
+    </label>
+    <label>Concrete Grade Selection
+      <select name="concrete_grade">
+        <option value="M25" selected>M25 (Recommended Framing Default)</option>
+        <option value="M20">M20 (Light Residential)</option>
+        <option value="M30">M30 (Mid-Rise / Seismic)</option>
+      </select>
+    </label>
+    <label>Rate Source / AP SOR Label
+      <input name="rate_source_label" maxlength="140" value="Andhra Pradesh SSR / Local Market Rate" required>
+    </label>
+    <label>Rate Edition / Quotation Date
+      <input type="date" name="rate_edition_date" value="{{ today_iso }}">
+    </label>
+    <label class="full check-inline">
+      <input type="checkbox" name="approve_assumptions" value="1" {% if bridge_status.ready_for_boq_sync %}checked{% endif %}>
+      <span>I confirm preliminary model geometry, IS 1200/2502 takeoff rules &amp; engineering assumptions for BOQ generation (Required if model is not yet Approved)</span>
+    </label>
+    <div class="full actions">
+      <button type="submit" class="button primary">Approve &amp; Sync BIM + Services into BOQ, MB, BBS &amp; Resources →</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2 style="margin-top:0">2. Extracted Construction Takeoff Preview ({{ preview["items"]|length }} Packages)</h2>
+  <p class="small muted">{{ preview.engineering_note }}</p>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>Work Section</th>
+          <th>BOQ Item Description</th>
+          <th>Type</th>
+          <th>Code / Standard</th>
+          <th class="num">Computed Qty</th>
+          <th>Unit</th>
+          <th class="num">Preview Unit Rate (₹)</th>
+          <th class="num">Preview Amount (₹)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for it in preview["items"] %}
+        <tr>
+          <td><span class="badge">{{ it.work_section }}</span></td>
+          <td>{{ it.description }}</td>
+          <td><span class="badge {{ 'provisional' if it.item_type == 'Provisional' else 'add' }}">{{ it.item_type }}</span></td>
+          <td class="small">{{ it.is_code }}</td>
+          <td class="num"><strong>{{ "%.3f"|format(it.quantity) }}</strong></td>
+          <td>{{ it.unit }}</td>
+          <td class="num">₹{{ "{:,.2f}".format(it.preview_unit_rate) }}</td>
+          <td class="num"><strong>₹{{ "{:,.2f}".format(it.preview_amount) }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin-top:0">3. Extracted Bar Bending Schedule Preview ({{ preview.bbs_rows|length }} Member Entries)</h2>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>Bar Mark</th>
+          <th>Member</th>
+          <th>Dia (mm)</th>
+          <th class="num">Cutting Length (m)</th>
+          <th class="num">Total Bars</th>
+          <th class="num">Weight (kg)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in preview.bbs_rows %}
+        <tr>
+          <td><strong>{{ b.bar_mark }}</strong></td>
+          <td>{{ b.member_type }}</td>
+          <td>{{ b.diameter_mm }}</td>
+          <td class="num">{{ "%.3f"|format(b.cutting_length_m) }}</td>
+          <td class="num">{{ b.total_bars }}</td>
+          <td class="num"><strong>{{ "%.2f"|format(b.total_weight_kg) }}</strong></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% endif %}
+{% endblock %}

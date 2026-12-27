@@ -427,6 +427,11 @@ def _build_gemini_tools() -> types.Tool:
                     "required": ["activity_key", "params"],
                 },
             ),
+            types.FunctionDeclaration(
+                name="get_bim_vastu_and_services_context",
+                description="Retrieve verified AI BIM VISION site survey, Indian/Telugu Vastu findings, plinth/carpet/FAR metrics, and Water/Electrical/Sewage/Stormwater schedules.",
+                parameters_json_schema={"type": "object", "properties": {}, "required": []},
+            ),
         ]
     )
 
