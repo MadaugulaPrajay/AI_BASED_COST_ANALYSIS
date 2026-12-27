@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+{% block title %}AI BIM VISION · Building Services & MEP Planning · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">AI BIM VISION · PHASE 4 BUILDING SERVICES &amp; INFRASTRUCTURE STUDIO</p>
+    <h1>{{ project.name }} — Water, Electrical, Sewage &amp; Stormwater</h1>
+    <p class="muted">
+      Deterministic engineering schedules for domestic water demand (UGT/OHT/Pump), connected &amp; demand electrical loads,
+      strictly separated sanitary sewage vs. stormwater runoff, and site seepage controls.
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('project_site_analysis', project_id=project.id) }}">← Site &amp; Vastu</a>
+    <a class="button" href="{{ url_for('project_floor_planner', project_id=project.id) }}">← 2D Building Planner &amp; DXF</a>
+  </div>
+</div>
+
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>MEP &amp; Safety Notice:</strong> All water LPCD rates, electrical diversity factors, sewage return factors, and storm intensities are configurable preliminary inputs. Final pipe hydraulics, cable sizing, breaker fault levels, septic percolation, and utility sanctions require licensed specialist certification.
+</div>
+
+<form method="post" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+  <section class="panel">
+    <h2 style="margin-top:0">1. Water Supply, Underground Sump, OHT &amp; Pump Sizing</h2>
+    <div class="form-grid">
+      <label>Design Occupancy (Persons)
+        <input type="number" name="occupancy_count" min="1" max="50000" value="{{ form_vals.occupancy_count }}" required>
+      </label>
+      <label>Daily Demand Rate (LPCD · Configurable IS 1172)
+        <input type="number" name="lpcd_rate" step="1" min="10" max="1000" value="{{ form_vals.lpcd_rate }}" required>
+      </label>
+      <label>Underground Sump Retention (Days)
+        <input type="number" name="ugt_days" step="0.25" min="0.25" max="7" value="{{ form_vals.ugt_days }}" required>
+      </label>
+      <label>Overhead Tank Retention (Days)
+        <input type="number" name="oht_days" step="0.25" min="0.25" max="3" value="{{ form_vals.oht_days }}" required>
+      </label>
+      <label class="full">Primary Water Source
+        <input name="water_source" maxlength="140" value="{{ form_vals.water_source }}" required>
+      </label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">2. Electrical Connected Load, Diversity, Earthing &amp; Backup</h2>
+    <div class="form-grid">
+      <label>LED Lighting Points
+        <input type="number" name="lighting_points" min="0" value="{{ form_vals.lighting_points }}" required>
+      </label>
+      <label>Ceiling / Exhaust Fans
+        <input type="number" name="fan_points" min="0" value="{{ form_vals.fan_points }}" required>
+      </label>
+      <label>6A Convenience Sockets
+        <input type="number" name="socket_6a_points" min="0" value="{{ form_vals.socket_6a_points }}" required>
+      </label>
+      <label>16A Power Sockets (Kitchen/Geyser)
+        <input type="number" name="power_16a_points" min="0" value="{{ form_vals.power_16a_points }}" required>
+      </label>
+      <label>Air-Conditioning Points (1.5 TR est.)
+        <input type="number" name="ac_points" min="0" value="{{ form_vals.ac_points }}" required>
+      </label>
+      <label>Lift Motor Allowance (kW, 0 if none)
+        <input type="number" name="lift_kw" step="0.5" min="0" value="{{ form_vals.lift_kw }}" required>
+      </label>
+      <label>Demand / Diversity Factor (0.20–1.00)
+        <input type="number" name="diversity_factor" step="0.05" min="0.2" max="1" value="{{ form_vals.diversity_factor }}" required>
+      </label>
+      <label>Assumed Power Factor (0.70–1.00)
+        <input type="number" name="power_factor" step="0.01" min="0.7" max="1" value="{{ form_vals.power_factor }}" required>
+      </label>
+    </div>
+  </section>
+
+  <section class="panel two-col">
+    <div>
+      <h2 style="margin-top:0">3. Sanitary Sewage &amp; Wastewater</h2>
+      <div class="form-grid">
+        <label>Wastewater Return Factor (0.1–1.0)
+          <input type="number" name="return_factor" step="0.05" min="0.05" max="1" value="{{ form_vals.return_factor }}" required>
+        </label>
+        <label>WC / Soil Fixture Count
+          <input type="number" name="wc_fixtures" min="1" value="{{ form_vals.wc_fixtures }}" required>
+        </label>
+        <label class="full">Disposal Connection Mode
+          <select name="sewage_mode">
+            <option value="municipal_sewer" {% if form_vals.sewage_mode == 'municipal_sewer' %}selected{% endif %}>Municipal Sewer Line Connection</option>
+            <option value="septic_tank" {% if form_vals.sewage_mode == 'septic_tank' %}selected{% endif %}>On-Site Septic Tank (IS 2470 Prelim) + Sealed Dispersion</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div>
+      <h2 style="margin-top:0">4. Stormwater, Rainwater Harvesting &amp; Seepage</h2>
+      <div class="form-grid">
+        <label>Roof Catchment Area (m²)
+          <input type="number" name="roof_area_sqm" step="0.1" min="1" value="{{ form_vals.roof_area_sqm }}" required>
+        </label>
+        <label>Open Paved/Site Area (m²)
+          <input type="number" name="open_area_sqm" step="0.1" min="0" value="{{ form_vals.open_area_sqm }}" required>
+        </label>
+        <label>Peak Storm Intensity (mm/hr · Local IMD)
+          <input type="number" name="rainfall_mm_per_hr" step="1" min="0" value="{{ form_vals.rainfall_mm_per_hr }}" required>
+        </label>
+        <label>Annual Rainfall (mm/yr · for RWH Yield)
+          <input type="number" name="annual_rainfall_mm" step="10" min="0" value="{{ form_vals.annual_rainfall_mm }}" required>
+        </label>
+        <label>Roof Runoff Coefficient (C)
+          <input type="number" name="runoff_coefficient" step="0.05" min="0" max="1" value="{{ form_vals.runoff_coefficient }}" required>
+        </label>
+      </div>
+      <p class="small muted" style="margin-top:8px">
+        Site Conditions Linked: Slope <strong>{{ slope_val|replace('_', ' ')|title }}</strong> ·
+        Groundwater: <strong>{{ (gw_depth|string + ' m') if gw_depth is not none else 'Unverified' }}</strong> ·
+        Seepage Observed: <strong>{{ 'Yes (Subsoil drain advisory active)' if seepage_obs else 'None flagged' }}</strong>
+      </p>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button type="submit" class="button primary">Calculate &amp; Save MEP Building Services Schedule →</button>
+  </div>
+</form>
+
+{% if schedule %}
+  {% set w = schedule.water %}
+  {% set e = schedule.electrical %}
+  {% set s = schedule.sewage %}
+  {% set r = schedule.stormwater %}
+
+  <div class="metrics">
+    <div class="metric">
+      <span>Daily Water Demand &amp; Tanks</span>
+      <strong>{{ "%.2f"|format(w.daily_demand_kl) }} kL/day ({{ "%.0f"|format(w.daily_demand_litres) }} L)</strong>
+      <small>UGT: {{ "%.0f"|format(w.ugt_sump.capacity_litres) }} L · OHT: {{ "%.0f"|format(w.oht_tank.capacity_litres) }} L ({{ w.oht_tank.water_weight_kn }} kN)</small>
+    </div>
+    <div class="metric">
+      <span>Electrical Demand &amp; Supply</span>
+      <strong>{{ "%.2f"|format(e.maximum_demand_kw) }} kW ({{ "%.2f"|format(e.apparent_power_kva) }} kVA)</strong>
+      <small>Connected: {{ "%.2f"|format(e.connected_load_kw) }} kW · {{ e.recommended_supply }}</small>
+    </div>
+    <div class="metric">
+      <span>Sanitary Sewage Output</span>
+      <strong>{{ "%.0f"|format(s.sewage_flow_litres_per_day) }} L/day</strong>
+      <small>Black: {{ "%.0f"|format(s.blackwater_litres_per_day) }} L · Grey: {{ "%.0f"|format(s.greywater_litres_per_day) }} L</small>
+    </div>
+    <div class="metric accent">
+      <span>Roof Storm Runoff &amp; RWH</span>
+      <strong>{{ "%.3f"|format(r.runoff_m3_per_hour) }} m³/hr</strong>
+      <small>Site Total: {{ "%.3f"|format(r.total_site_runoff_m3_per_hour) }} m³/hr · Recharge Pit: {{ "%.0f"|format(r.recharge_pit_litres) }} L</small>
+    </div>
+  </div>
+
+  <section class="panel two-col">
+    <div>
+      <h2 style="margin-top:0">Water Supply &amp; Pump Duty Schedule</h2>
+      <ul class="small">
+        <li><strong>Source &amp; Inlet:</strong> {{ w.water_source }} (Prelim inlet: {{ w.municipal_inlet_mm }} mm)</li>
+        <li><strong>UGT Sump ({{ w.ugt_sump.days }} d):</strong> {{ w.ugt_sump.capacity_m3 }} m³ → {{ w.ugt_sump.prelim_size_m }}</li>
+        <li><strong>OHT Tank ({{ w.oht_tank.days }} d):</strong> {{ w.oht_tank.capacity_m3 }} m³ ({{ w.oht_tank.water_weight_kn }} kN wet load) → {{ w.oht_tank.prelim_size_m }}</li>
+        <li><strong>Transfer Pump:</strong> {{ w.pump_sizing.motor_kw }} kW ({{ w.pump_sizing.motor_hp }} HP) @ {{ w.pump_sizing.flow_lpm }} LPM, {{ w.pump_sizing.total_head_m }} m Head</li>
+      </ul>
+      <table>
+        <thead><tr><th>Floor</th><th>Demand (L/d)</th><th>Riser</th><th>Notes</th></tr></thead>
+        <tbody>
+          {% for fd in w.floor_distribution %}
+          <tr><td>{{ fd.floor }}</td><td>{{ fd.estimated_demand_litres }}</td><td>{{ fd.riser_size_mm }} mm</td><td class="small">{{ fd.pressure_note }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <div>
+      <h2 style="margin-top:0">Electrical Load &amp; DB Schedule</h2>
+      <p class="small"><strong>Earthing &amp; Protection:</strong> {{ e.earthing_spec }}<br><strong>Backup Provision:</strong> {{ e.backup_note }}</p>
+      <table>
+        <thead><tr><th>Load Category</th><th>Qty</th><th>W / Unit</th><th>Total (W)</th></tr></thead>
+        <tbody>
+          {% for ap in e.appliances %}
+          <tr><td>{{ ap.name }}</td><td>{{ ap.quantity }}</td><td>{{ ap.watts_each }}</td><td>{{ "%.0f"|format(ap.total_watts) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <table style="margin-top:10px">
+        <thead><tr><th>Floor Sub-DB</th><th>Est. kW</th><th>Distribution Board Spec</th></tr></thead>
+        <tbody>
+          {% for fb in e.floor_boards %}
+          <tr><td>{{ fb.sub_db }} ({{ fb.floor }})</td><td>{{ fb.estimated_kw }}</td><td class="small">{{ fb.mcb_ways }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel two-col">
+    <div>
+      <h2 style="margin-top:0">Sanitary Sewage &amp; Drainage Schedule</h2>
+      <p class="small">{{ s.separation_notice }}</p>
+      <ul class="small">
+        <li><strong>Soil Stack:</strong> {{ s.soil_stack_spec }}</li>
+        <li><strong>Greywater Stack:</strong> {{ s.waste_stack_spec }}</li>
+        <li><strong>Inspection Chambers &amp; Manholes:</strong> {{ s.inspection_chambers }} ICs · {{ s.manholes }} Manhole(s)</li>
+        {% if s.septic_sizing %}
+        <li><strong>Septic Tank (IS 2470 Prelim):</strong> {{ s.septic_sizing.liquid_capacity_litres }} L ({{ s.septic_sizing.liquid_capacity_m3 }} m³) → {{ s.septic_sizing.prelim_size_m }}. <em>{{ s.septic_sizing.separation_note }}</em></li>
+        {% else %}
+        <li><strong>Connection:</strong> Municipal sewer lateral with street trap manhole</li>
+        {% endif %}
+      </ul>
+      {% if s.alerts %}
+      <div class="missing-alert">
+        {% for a in s.alerts %}<p style="margin:0">{{ a }}</p>{% endfor %}
+      </div>
+      {% endif %}
+    </div>
+
+    <div>
+      <h2 style="margin-top:0">Stormwater, RWH &amp; Seepage Schedule</h2>
+      <ul class="small">
+        <li><strong>Downpipes &amp; Filtration:</strong> {{ r.downpipe_spec }}</li>
+        <li><strong>Recharge Pit Volume (30-min storm):</strong> {{ r.recharge_pit_litres }} L ({{ r.recharge_pit_m3 }} m³)</li>
+        <li><strong>Annual Roof RWH Yield:</strong> {{ r.annual_rwh_potential_kl }} kL/yr</li>
+        <li><strong>Surface Slope &amp; Discharge:</strong> {{ r.discharge_note }}</li>
+      </ul>
+      {% if r.seepage_advisories %}
+      <div class="missing-alert">
+        {% for sa in r.seepage_advisories %}<p style="margin:0">{{ sa }}</p>{% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <h3 style="margin-top:0">Design Assumptions &amp; Basis Logged</h3>
+    <ul class="small">
+      {% for asp in schedule.assumptions %}<li>{{ asp }}</li>{% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
+{% endblock %}

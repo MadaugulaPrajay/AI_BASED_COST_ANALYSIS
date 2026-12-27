@@ -103,9 +103,10 @@ def test_design_studio_module_registry_and_pending_phase_guards():
         generate_preliminary_design(None)
     with pytest.raises(DesignStudioValidationError):
         render_2d_svg(model)
+    with pytest.raises(DesignStudioValidationError):
+        compute_services_schedule(population=0)
 
     for call in (
-        lambda: compute_services_schedule(),
         lambda: export_glb_bytes(model),
         lambda: export_ifc4_text(model),
         lambda: run_preliminary_checks(model),

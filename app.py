@@ -116,6 +116,10 @@ from design_studio.building_model import (
     create_empty_building_model,
     validate_building_model,
 )
+from design_studio.building_services import (
+    compute_services_schedule,
+    derive_default_services_inputs,
+)
 from design_studio.floor_plan import (
     SUPPORTED_2D_VIEWS,
     export_2d_dxf,
@@ -6297,6 +6301,189 @@ def create_app(test_config: dict | None = None) -> Flask:
             as_attachment=True,
             download_name=f"AI_BIM_Project_{project.id}_Floor_{floor_level}_{disp_unit}.dxf",
             mimetype="application/dxf",
+        )
+
+    @application.route("/projects/<int:project_id>/services", methods=["GET", "POST"])
+    @login_required
+    def project_services_studio(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, active_ver, latest_survey, bm = _resolve_planner_revision(project)
+        latest_plan = BuildingServicesPlan.query.filter_by(project_id=project.id).order_by(
+            BuildingServicesPlan.id.desc()
+        ).first()
+
+        site_area = float(project.built_up_area or 111.5)
+        plot_area = round(site_area * 1.8, 2)
+        gw_depth = latest_survey.groundwater_depth_m if latest_survey else None
+        seepage_obs = bool(latest_survey.seepage_observed) if latest_survey else False
+        slope_val = latest_survey.site_slope if latest_survey else "flat"
+        if latest_survey and latest_survey.plot_length_m and latest_survey.plot_width_m:
+            plot_area = round(float(latest_survey.custom_plot_area_m2 or (latest_survey.plot_length_m * latest_survey.plot_width_m)), 2)
+
+        defaults = derive_default_services_inputs(
+            bm if bm.rooms else None,
+            category=project.building_type,
+            floors_count=project.floors,
+            building_area_m2=site_area,
+            plot_area_m2=plot_area,
+        )
+        form_vals = {
+            "occupancy_count": str(latest_plan.occupancy_count if latest_plan else defaults["occupancy_count"]),
+            "lpcd_rate": str(latest_plan.lpcd_rate if latest_plan else defaults["lpcd_rate"]),
+            "ugt_days": str(defaults["ugt_days"]),
+            "oht_days": str(defaults["oht_days"]),
+            "water_source": "Municipal Water Connection + Borewell Backup",
+            "lighting_points": str(defaults["lighting_points"]),
+            "fan_points": str(defaults["fan_points"]),
+            "socket_6a_points": str(defaults["socket_6a_points"]),
+            "power_16a_points": str(defaults["power_16a_points"]),
+            "ac_points": str(defaults["ac_points"]),
+            "lift_kw": str(defaults["lift_kw"]),
+            "diversity_factor": str(defaults["diversity_factor"]),
+            "power_factor": str(defaults["power_factor"]),
+            "return_factor": str(defaults["return_factor"]),
+            "wc_fixtures": str(defaults["wc_fixtures"]),
+            "sewage_mode": defaults["sewage_mode"],
+            "roof_area_sqm": str(defaults["roof_area_sqm"]),
+            "open_area_sqm": str(defaults["open_area_sqm"]),
+            "rainfall_mm_per_hr": str(defaults["rainfall_mm_per_hr"]),
+            "annual_rainfall_mm": str(defaults["annual_rainfall_mm"]),
+            "runoff_coefficient": str(defaults["runoff_coefficient"]),
+        }
+
+        if latest_plan:
+            try:
+                w_saved = json.loads(latest_plan.water_json or "{}")
+                e_saved = json.loads(latest_plan.electrical_json or "{}")
+                s_saved = json.loads(latest_plan.sewage_json or "{}")
+                r_saved = json.loads(latest_plan.stormwater_json or "{}")
+                form_vals["ugt_days"] = str(w_saved.get("ugt_sump", {}).get("days", form_vals["ugt_days"]))
+                form_vals["oht_days"] = str(w_saved.get("oht_tank", {}).get("days", form_vals["oht_days"]))
+                form_vals["water_source"] = str(w_saved.get("water_source", form_vals["water_source"]))
+                form_vals["diversity_factor"] = str(e_saved.get("diversity_factor", form_vals["diversity_factor"]))
+                form_vals["power_factor"] = str(e_saved.get("power_factor", form_vals["power_factor"]))
+                form_vals["return_factor"] = str(s_saved.get("return_factor", form_vals["return_factor"]))
+                form_vals["sewage_mode"] = str(s_saved.get("sewage_mode", form_vals["sewage_mode"]))
+                form_vals["roof_area_sqm"] = str(r_saved.get("roof_area_sqm", form_vals["roof_area_sqm"]))
+                form_vals["open_area_sqm"] = str(r_saved.get("open_area_sqm", form_vals["open_area_sqm"]))
+                form_vals["rainfall_mm_per_hr"] = str(r_saved.get("rainfall_mm_per_hour", form_vals["rainfall_mm_per_hr"]))
+                form_vals["runoff_coefficient"] = str(r_saved.get("runoff_coefficient", form_vals["runoff_coefficient"]))
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        if request.method == "POST":
+            for k in form_vals:
+                if k in request.form:
+                    form_vals[k] = request.form.get(k, form_vals[k])
+            try:
+                occ = safe_int(request.form.get("occupancy_count"), "Occupancy count", min_value=1, max_value=50000)
+                lpcd = safe_float(request.form.get("lpcd_rate"), "Water demand rate (LPCD)", min_value=10.0, max_value=1000.0)
+                ugt_days = safe_float(request.form.get("ugt_days") or "1.5", "UGT days", min_value=0.25, max_value=7.0)
+                oht_days = safe_float(request.form.get("oht_days") or "0.75", "OHT days", min_value=0.25, max_value=3.0)
+                l_pts = safe_int(request.form.get("lighting_points") or "8", "Lighting points", min_value=0, max_value=10000)
+                f_pts = safe_int(request.form.get("fan_points") or "4", "Fan points", min_value=0, max_value=10000)
+                s6_pts = safe_int(request.form.get("socket_6a_points") or "6", "6A sockets", min_value=0, max_value=10000)
+                s16_pts = safe_int(request.form.get("power_16a_points") or "3", "16A power sockets", min_value=0, max_value=5000)
+                ac_pts = safe_int(request.form.get("ac_points") or "2", "AC points", min_value=0, max_value=5000)
+                lift_kw = safe_float(request.form.get("lift_kw") or "0", "Lift motor (kW)", min_value=0.0, max_value=500.0)
+                div_f = safe_float(request.form.get("diversity_factor") or "0.60", "Diversity factor", min_value=0.2, max_value=1.0)
+                pf = safe_float(request.form.get("power_factor") or "0.85", "Power factor", min_value=0.7, max_value=1.0)
+                ret_f = safe_float(request.form.get("return_factor") or "0.80", "Sewage return factor", min_value=0.05, max_value=1.0)
+                wc_cnt = safe_int(request.form.get("wc_fixtures") or "4", "WC fixtures", min_value=1, max_value=5000)
+                sew_mode = (request.form.get("sewage_mode") or "municipal_sewer").strip()
+                if sew_mode not in ("municipal_sewer", "septic_tank"):
+                    sew_mode = "municipal_sewer"
+                roof_a = safe_float(request.form.get("roof_area_sqm"), "Roof area (m²)", min_value=1.0, max_value=1_000_000.0)
+                open_a = safe_float(request.form.get("open_area_sqm") or "0", "Open area (m²)", min_value=0.0, max_value=1_000_000.0)
+                rain_i = safe_float(request.form.get("rainfall_mm_per_hr") or "50", "Peak rainfall (mm/hr)", min_value=0.0, max_value=500.0)
+                ann_r = safe_float(request.form.get("annual_rainfall_mm") or "900", "Annual rainfall (mm)", min_value=0.0, max_value=15000.0)
+                r_coeff = safe_float(request.form.get("runoff_coefficient") or "0.85", "Runoff coefficient", min_value=0.0, max_value=1.0)
+
+                sched = compute_services_schedule(
+                    population=occ,
+                    lpcd_rate=lpcd,
+                    floors_count=len(bm.floors) if bm.floors else project.floors,
+                    floor_height_m=bm.floors[0].floor_height_m if bm.floors else 3.0,
+                    ugt_storage_days=ugt_days,
+                    oht_storage_days=oht_days,
+                    lighting_points=l_pts,
+                    fan_points=f_pts,
+                    socket_6a_points=s6_pts,
+                    power_16a_points=s16_pts,
+                    ac_points=ac_pts,
+                    lift_kw=lift_kw,
+                    diversity_factor=div_f,
+                    power_factor=pf,
+                    return_factor=ret_f,
+                    wc_fixtures=wc_cnt,
+                    sewage_mode=sew_mode,
+                    roof_area_sqm=roof_a,
+                    open_area_sqm=open_a,
+                    rainfall_mm_per_hour=rain_i,
+                    annual_rainfall_mm=ann_r,
+                    runoff_coefficient=r_coeff,
+                    site_slope=slope_val,
+                    groundwater_depth_m=gw_depth,
+                    seepage_observed=seepage_obs,
+                    water_source=(request.form.get("water_source") or "Municipal Water Connection").strip()[:140],
+                )
+
+                plan_row = BuildingServicesPlan(
+                    project_id=project.id,
+                    model_version_id=active_ver.id if active_ver else None,
+                    occupancy_count=occ,
+                    lpcd_rate=lpcd,
+                    water_json=json.dumps(sched["water"]),
+                    electrical_json=json.dumps(sched["electrical"]),
+                    sewage_json=json.dumps(sched["sewage"]),
+                    stormwater_json=json.dumps(sched["stormwater"]),
+                    assumptions_json=json.dumps(sched["assumptions"]),
+                )
+                db.session.add(plan_row)
+                if active_ver is not None:
+                    bm.services_summary = sched["summary"]
+                    active_ver.model_json = bm.model_dump_json()
+                db.session.commit()
+                flash(
+                    f"Saved Building Services Schedule (Water: {sched['summary']['daily_water_kl']:.2f} kL/day · "
+                    f"Electrical Demand: {sched['summary']['max_demand_kw']:.2f} kW · "
+                    f"Sewage: {sched['summary']['sewage_litres_per_day']:.0f} L/day · "
+                    f"Roof Runoff: {sched['summary']['roof_runoff_m3_hr']:.2f} m³/hr).",
+                    "success",
+                )
+                return redirect(url_for("project_services_studio", project_id=project.id))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(f"Building Services validation error: {exc}", "error")
+
+        schedule_ctx = None
+        if latest_plan:
+            try:
+                w_d = json.loads(latest_plan.water_json or "{}")
+                e_d = json.loads(latest_plan.electrical_json or "{}")
+                s_d = json.loads(latest_plan.sewage_json or "{}")
+                r_d = json.loads(latest_plan.stormwater_json or "{}")
+                a_d = json.loads(latest_plan.assumptions_json or "[]")
+                if w_d and e_d and s_d and r_d:
+                    schedule_ctx = {
+                        "water": w_d,
+                        "electrical": e_d,
+                        "sewage": s_d,
+                        "stormwater": r_d,
+                        "assumptions": a_d,
+                    }
+            except (json.JSONDecodeError, TypeError):
+                schedule_ctx = None
+
+        return render_template(
+            "studio/building_services.html",
+            project=project,
+            form_vals=form_vals,
+            schedule=schedule_ctx,
+            gw_depth=gw_depth,
+            seepage_obs=seepage_obs,
+            slope_val=slope_val,
+            active_ver=active_ver,
         )
 
     @application.cli.command("reset-password")
