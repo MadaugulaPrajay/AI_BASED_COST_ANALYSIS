@@ -116,10 +116,21 @@ from design_studio.building_model import (
     create_empty_building_model,
     validate_building_model,
 )
+from design_studio.bim_engine import (
+    compare_bim_with_boq,
+    export_ifc4_text,
+    extract_bim_quantities,
+)
+from design_studio.building_3d import (
+    ARCHITECTURAL_COLOR_THEMES,
+    build_threejs_scene_manifest,
+    export_glb_bytes,
+)
 from design_studio.building_services import (
     compute_services_schedule,
     derive_default_services_inputs,
 )
+from design_studio.structural_analysis import run_preliminary_checks
 from design_studio.floor_plan import (
     SUPPORTED_2D_VIEWS,
     export_2d_dxf,
@@ -6484,6 +6495,138 @@ def create_app(test_config: dict | None = None) -> Flask:
             seepage_obs=seepage_obs,
             slope_val=slope_val,
             active_ver=active_ver,
+        )
+
+    @application.route("/projects/<int:project_id>/studio-3d", methods=["GET", "POST"])
+    @login_required
+    def project_studio_3d(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        versions, active_ver, latest_survey, bm = _resolve_planner_revision(project)
+        latest_plan = BuildingServicesPlan.query.filter_by(project_id=project.id).order_by(
+            BuildingServicesPlan.id.desc()
+        ).first()
+        if latest_plan and not bm.services_summary:
+            try:
+                w_d = json.loads(latest_plan.water_json or "{}")
+                if w_d.get("oht_tank", {}).get("water_weight_kn"):
+                    bm.services_summary = {"oht_weight_kn": w_d["oht_tank"]["water_weight_kn"]}
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        struct_inputs = {
+            "concrete_grade": request.values.get("concrete_grade") or "M25",
+            "steel_grade": request.values.get("steel_grade") or "Fe500D",
+            "seismic_zone": request.values.get("seismic_zone") or "III",
+            "live_load_kn_m2": request.values.get("live_load_kn_m2") or "",
+            "soil_sbc_kpa": request.values.get("soil_sbc_kpa")
+            or (str(latest_survey.soil_bearing_kpa) if latest_survey and latest_survey.soil_bearing_kpa else ""),
+            "theme": request.values.get("theme") or "modern_sandstone",
+        }
+
+        bim_data = None
+        boq_comparison = []
+        structural_res = None
+        if bm.rooms or bm.slabs:
+            try:
+                bim_data = extract_bim_quantities(bm)
+                boq_comparison = compare_bim_with_boq(bm, project.items)
+                ll_val = optional_float(struct_inputs["live_load_kn_m2"], "Live load (kN/m²)", min_value=0.5, max_value=25.0)
+                sbc_val = optional_float(struct_inputs["soil_sbc_kpa"], "Soil SBC (kPa)", min_value=20.0, max_value=5000.0)
+                structural_res = run_preliminary_checks(
+                    bm,
+                    live_load_kn_m2=ll_val,
+                    soil_sbc_kpa=sbc_val,
+                    concrete_grade=struct_inputs["concrete_grade"],
+                    steel_grade=struct_inputs["steel_grade"],
+                    seismic_zone=struct_inputs["seismic_zone"],
+                )
+            except ValueError as exc:
+                flash(f"3D/Structural input warning: {exc}", "error")
+
+        return render_template(
+            "studio/studio_3d_bim.html",
+            project=project,
+            versions=versions,
+            active_ver=active_ver,
+            bm=bm,
+            themes=ARCHITECTURAL_COLOR_THEMES,
+            struct_inputs=struct_inputs,
+            bim_data=bim_data,
+            boq_comparison=boq_comparison,
+            structural_res=structural_res,
+        )
+
+    @application.route("/projects/<int:project_id>/studio-3d/scene.json")
+    @login_required
+    def project_studio_3d_scene(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, _active_ver, _survey, bm = _resolve_planner_revision(project)
+        theme = (request.args.get("theme") or "modern_sandstone").strip()
+        try:
+            manifest = build_threejs_scene_manifest(bm, theme=theme)
+        except DesignStudioValidationError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(manifest)
+
+    @application.route("/projects/<int:project_id>/studio-3d/model.glb")
+    @login_required
+    def project_studio_3d_glb(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, active_ver, _survey, bm = _resolve_planner_revision(project)
+        theme = (request.args.get("theme") or "modern_sandstone").strip()
+        if not bm.rooms and not bm.slabs:
+            flash("Generate a 2D/3D layout before exporting a GLB model.", "error")
+            return redirect(url_for("project_studio_3d", project_id=project.id))
+        glb_bytes = export_glb_bytes(bm, theme=theme)
+        storage_dir = resolve_design_storage_dir(application.config["UPLOAD_DIR"], project.id)
+        safe_fn = build_safe_stored_filename(f"model_{theme}.glb", "glb")
+        (storage_dir / safe_fn).write_bytes(glb_bytes)
+        db.session.add(
+            DesignFile(
+                project_id=project.id,
+                model_version_id=active_ver.id if active_ver else None,
+                file_kind="glb",
+                stored_path=f"project_{project.id}/{safe_fn}",
+                sha256=hashlib.sha256(glb_bytes).hexdigest(),
+                byte_size=len(glb_bytes),
+            )
+        )
+        db.session.commit()
+        return send_file(
+            BytesIO(glb_bytes),
+            as_attachment=True,
+            download_name=f"AI_BIM_Project_{project.id}_{theme}.glb",
+            mimetype="model/gltf-binary",
+        )
+
+    @application.route("/projects/<int:project_id>/studio-3d/model.ifc")
+    @login_required
+    def project_studio_3d_ifc(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, active_ver, _survey, bm = _resolve_planner_revision(project)
+        if not bm.rooms and not bm.slabs:
+            flash("Generate a 2D/3D layout before exporting an IFC4 file.", "error")
+            return redirect(url_for("project_studio_3d", project_id=project.id))
+        ifc_bytes = export_ifc4_text(bm, project_name=project.name).encode("utf-8")
+        storage_dir = resolve_design_storage_dir(application.config["UPLOAD_DIR"], project.id)
+        safe_fn = build_safe_stored_filename("bim_model.ifc", "ifc")
+        (storage_dir / safe_fn).write_bytes(ifc_bytes)
+        db.session.add(
+            DesignFile(
+                project_id=project.id,
+                model_version_id=active_ver.id if active_ver else None,
+                file_kind="ifc",
+                stored_path=f"project_{project.id}/{safe_fn}",
+                sha256=hashlib.sha256(ifc_bytes).hexdigest(),
+                byte_size=len(ifc_bytes),
+            )
+        )
+        db.session.commit()
+        return send_file(
+            BytesIO(ifc_bytes),
+            as_attachment=True,
+            download_name=f"AI_BIM_Project_{project.id}.ifc",
+            mimetype="application/x-step",
         )
 
     @application.cli.command("reset-password")

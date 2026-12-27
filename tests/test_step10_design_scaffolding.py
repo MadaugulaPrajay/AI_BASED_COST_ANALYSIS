@@ -105,11 +105,14 @@ def test_design_studio_module_registry_and_pending_phase_guards():
         render_2d_svg(model)
     with pytest.raises(DesignStudioValidationError):
         compute_services_schedule(population=0)
+    with pytest.raises(DesignStudioValidationError):
+        export_glb_bytes(model)
+    with pytest.raises(DesignStudioValidationError):
+        export_ifc4_text(model)
+    with pytest.raises(DesignStudioValidationError):
+        run_preliminary_checks(model)
 
     for call in (
-        lambda: export_glb_bytes(model),
-        lambda: export_ifc4_text(model),
-        lambda: run_preliminary_checks(model),
         lambda: create_render_job_spec(model),
         lambda: build_ar_viewer_manifest(1, 1),
         lambda: build_construction_animation_timeline(model),

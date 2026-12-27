@@ -1,0 +1,188 @@
+{% extends "base.html" %}
+{% block title %}AI BIM VISION · 3D Building, IFC4 BIM & Structural Checks · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">AI BIM VISION · PHASE 5 3D MODELLING, IFC4 BIM &amp; STRUCTURAL CHECKS</p>
+    <h1>{{ project.name }} — 3D BIM &amp; Structural Studio</h1>
+    <p class="muted">
+      Floor-by-floor interactive 3D architecture viewer (360° orbit, interior cutaway, material themes),
+      binary <code>.glb</code> &amp; ISO IFC4 STEP exports, BIM quantity audit, and preliminary IS 456 / IS 875 / IS 1893 checks.
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('project_floor_planner', project_id=project.id) }}">← 2D CAD &amp; DXF</a>
+    <a class="button" href="{{ url_for('project_services_studio', project_id=project.id) }}">← MEP Services</a>
+    {% if bm.rooms or bm.slabs %}
+    <a class="button primary" id="btn-download-glb" data-base-href="{{ url_for('project_studio_3d_glb', project_id=project.id) }}"
+       href="{{ url_for('project_studio_3d_glb', project_id=project.id, theme=struct_inputs.theme) }}">Download 3D .GLB →</a>
+    <a class="button primary" href="{{ url_for('project_studio_3d_ifc', project_id=project.id) }}">Export IFC4 BIM (.ifc) →</a>
+    {% endif %}
+  </div>
+</div>
+
+{% if not bm.rooms and not bm.slabs %}
+<section class="panel">
+  <h2>No 2D/3D Building Layout Generated Yet</h2>
+  <p class="muted">Open the <a href="{{ url_for('project_floor_planner', project_id=project.id) }}">2D Building Planner &amp; DXF Studio</a> first and click <strong>Generate Preliminary Vastu-Informed 2D Layout</strong> to populate the 3D BIM model.</p>
+</section>
+{% else %}
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>1. Interactive 3D Building Model (Exterior, Interior Cutaway &amp; 360° Orbit)</h2>
+      <p class="muted small">
+        {% if active_ver %}Active Revision: <strong>v{{ active_ver.version_num }}</strong> · {% endif %}
+        {{ bm.floors|length }} Floors · {{ bm.walls|length }} Walls · {{ bm.columns|length }} Columns · {{ bm.doors|length }} Doors · {{ bm.windows|length }} Windows
+      </p>
+    </div>
+    <div class="actions">
+      <button type="button" class="button" data-cam-preset="iso">Isometric</button>
+      <button type="button" class="button" data-cam-preset="front">Front</button>
+      <button type="button" class="button" data-cam-preset="side">Side</button>
+      <button type="button" class="button" data-cam-preset="back">Back</button>
+      <button type="button" class="button" data-cam-preset="top">Top</button>
+      <button type="button" class="button primary" data-cam-preset="interior">Interior Cutaway</button>
+      <button type="button" class="button" id="btn-toggle-rotate">Auto-Rotate 360°</button>
+    </div>
+  </div>
+
+  <div class="form-grid" style="margin-bottom:12px">
+    <label>Floor-by-Floor Inspection Slice
+      <select id="sel-3d-floor">
+        <option value="all">All Floors + Terrace &amp; OHT</option>
+        {% for fl in bm.floors %}
+        <option value="{{ fl.level_index }}">Up to {{ fl.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Material &amp; Finish Theme
+      <select id="sel-3d-theme">
+        {% for tkey, tmeta in themes.items() %}
+        <option value="{{ tkey }}" {% if struct_inputs.theme == tkey %}selected{% endif %}>{{ tmeta.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="check-inline" style="align-self:end">
+      <input type="checkbox" id="chk-cutaway-roof">
+      <span>Interior View (Hide Roof Slab &amp; Parapet)</span>
+    </label>
+    <label class="check-inline" style="align-self:end">
+      <input type="checkbox" id="chk-xray-footings">
+      <span>Show Substructure Footing Pads</span>
+    </label>
+  </div>
+
+  <div class="canvas-3d-wrap">
+    <canvas id="studio-3d-canvas" width="960" height="520"
+            data-scene-url="{{ url_for('project_studio_3d_scene', project_id=project.id) }}"></canvas>
+  </div>
+</section>
+
+{% if structural_res %}
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>Structural Non-Certification Notice:</strong> {{ structural_res.structural_warning }}
+</div>
+
+<div class="metrics">
+  <div class="metric">
+    <span>Total Service &amp; Factored Load</span>
+    <strong>{{ "{:,.1f}".format(structural_res.gravity_loads_kn.total_service_load) }} kN Service</strong>
+    <small>Factored (1.5×): {{ "{:,.1f}".format(structural_res.gravity_loads_kn.total_factored_load) }} kN (IS 875)</small>
+  </div>
+  <div class="metric">
+    <span>Column Axial Check ({{ structural_res.column_check.assumed_size_mm }} mm)</span>
+    <strong>{{ structural_res.column_check.utilization_pct }}% Utilization</strong>
+    <small>{{ structural_res.column_check.avg_factored_axial_kn }} / {{ structural_res.column_check.prelim_capacity_kn }} kN ({{ structural_res.column_check.ground_column_count }} cols)</small>
+  </div>
+  <div class="metric">
+    <span>Preliminary Footing Sizing</span>
+    <strong>{{ structural_res.footing_check.suggested_pad_m }}</strong>
+    <small>SBC: {{ structural_res.inputs.soil_sbc_kpa }} kPa · {{ structural_res.footing_check.status }}</small>
+  </div>
+  <div class="metric accent">
+    <span>Slab Span/Depth &amp; Seismic</span>
+    <strong>L/d = {{ structural_res.slab_check.span_to_eff_depth }} ({{ structural_res.slab_check.status }})</strong>
+    <small>H/W = {{ structural_res.seismic_check.height_width_ratio }} · Zone {{ structural_res.seismic_check.seismic_zone }} (IS 1893)</small>
+  </div>
+</div>
+
+{% if structural_res.advisories %}
+<section class="panel missing-alert">
+  <h3 style="margin-top:0">Structural &amp; Geotechnical Advisories</h3>
+  <ul style="margin:6px 0 0;padding-left:18px">
+    {% for adv in structural_res.advisories %}<li>{{ adv }}</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="panel two-col">
+  <div>
+    <h2 style="margin-top:0">2. Structural Check Parameters (IS 456 / IS 875 / IS 1893)</h2>
+    <form method="post" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Concrete Grade
+        <select name="concrete_grade">
+          {% for cg in ['M20','M25','M30','M35'] %}
+          <option value="{{ cg }}" {% if struct_inputs.concrete_grade == cg %}selected{% endif %}>{{ cg }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Reinforcement Steel Grade
+        <select name="steel_grade">
+          {% for sg in ['Fe415','Fe500','Fe500D','Fe550D'] %}
+          <option value="{{ sg }}" {% if struct_inputs.steel_grade == sg %}selected{% endif %}>{{ sg }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Seismic Zone (IS 1893)
+        <select name="seismic_zone">
+          {% for sz in ['II','III','IV','V'] %}
+          <option value="{{ sz }}" {% if struct_inputs.seismic_zone == sz %}selected{% endif %}>Zone {{ sz }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Soil Bearing Capacity SBC (kPa, optional)
+        <input type="number" name="soil_sbc_kpa" step="5" min="20" value="{{ struct_inputs.soil_sbc_kpa }}" placeholder="150 assumed if blank">
+      </label>
+      <label>Imposed Live Load (kN/m², optional)
+        <input type="number" name="live_load_kn_m2" step="0.5" min="0.5" value="{{ struct_inputs.live_load_kn_m2 }}" placeholder="Auto by occupancy">
+      </label>
+      <div class="full actions">
+        <button type="submit" class="button primary">Recalculate Structural Checks →</button>
+      </div>
+    </form>
+  </div>
+
+  <div>
+    <h2 style="margin-top:0">3. BIM Quantities &amp; BOQ Comparison</h2>
+    {% if bim_data %}
+    <table>
+      <thead><tr><th>BIM Element Category</th><th>BIM Extracted Qty</th><th>Live BOQ Qty</th><th>Delta</th></tr></thead>
+      <tbody>
+        {% for row in boq_comparison %}
+        <tr>
+          <td>{{ row.element }} ({{ row.unit }})</td>
+          <td><strong>{{ "%.3f"|format(row.bim_qty) }}</strong></td>
+          <td>{{ "%.3f"|format(row.boq_qty) }}</td>
+          <td>{{ "%+.3f"|format(row.delta) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="small muted" style="margin-top:10px">
+      Net Plaster Masonry: <strong>{{ bim_data.quantities.net_plaster_masonry_area_m2 }} m²</strong> ·
+      Total RCC Vol: <strong>{{ bim_data.quantities.total_rcc_vol_m3 }} m³</strong> ·
+      Floor Spaces: <strong>{{ bim_data.quantities.room_space_area_m2 }} m²</strong>
+    </p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+{% endif %}
+
+<script src="{{ url_for('static', filename='js/studio_3d.js') }}"></script>
+{% endblock %}

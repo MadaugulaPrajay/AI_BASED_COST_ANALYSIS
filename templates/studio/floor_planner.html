@@ -14,6 +14,7 @@
   <div class="actions">
     <a class="button" href="{{ url_for('project_site_analysis', project_id=project.id) }}">← Site &amp; Vastu Studio</a>
     <a class="button primary" href="{{ url_for('project_services_studio', project_id=project.id) }}">Building Services (MEP) →</a>
+    <a class="button primary" href="{{ url_for('project_studio_3d', project_id=project.id) }}">3D BIM &amp; Structural →</a>
     {% if bm.rooms %}
     <a class="button primary" href="{{ url_for('project_floor_plan_dxf', project_id=project.id, version_id=active_ver.id if active_ver else '', floor=floor_level, unit=disp_unit) }}">Export AutoCAD DXF →</a>
     <a class="button" href="{{ url_for('project_floor_plan_svg', project_id=project.id, version_id=active_ver.id if active_ver else '', floor=floor_level, view=view_mode, unit=disp_unit, services='1' if show_services else '0', download='1') }}">Download 2D SVG</a>
