@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+{% block title %}AI BIM VISION · 2D Building Planner & AutoCAD DXF · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">AI BIM VISION · PHASE 3 BUILDING PLANNER &amp; AUTOCAD 2D CAD STUDIO</p>
+    <h1>{{ project.name }} — 2D Floor Plan &amp; Plinth/Carpet Planner</h1>
+    <p class="muted">
+      Vastu-informed parametric room layout, editable room dimensions with revision history,
+      Plinth vs. Carpet vs. Built-Up vs. FAR metrics, and multi-layer AutoCAD <code>.dxf</code> export.
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('project_site_analysis', project_id=project.id) }}">← Site &amp; Vastu Studio</a>
+    {% if bm.rooms %}
+    <a class="button primary" href="{{ url_for('project_floor_plan_dxf', project_id=project.id, version_id=active_ver.id if active_ver else '', floor=floor_level, unit=disp_unit) }}">Export AutoCAD DXF →</a>
+    <a class="button" href="{{ url_for('project_floor_plan_svg', project_id=project.id, version_id=active_ver.id if active_ver else '', floor=floor_level, view=view_mode, unit=disp_unit, services='1' if show_services else '0', download='1') }}">Download 2D SVG</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>Architectural &amp; Statutory Notice:</strong> {{ bm.engineering_disclaimer }}
+</div>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>1. Design Revision &amp; Preliminary Layout Generator</h2>
+      <p class="muted small">
+        Plot: {{ "%.2f"|format(bm.site.plot_length_m or 18.288) }}×{{ "%.2f"|format(bm.site.plot_width_m or 12.192) }} m
+        · Road: {{ bm.site.road_direction|upper }}
+        {% if active_ver %}· Active Revision: <strong>v{{ active_ver.version_num }} ({{ active_ver.design_status|upper }})</strong>{% endif %}
+      </p>
+    </div>
+    {% if versions %}
+    <form method="get" class="inline-form">
+      <label class="small muted">Reopen Saved Revision:
+        <select name="version_id">
+          {% for v in versions %}
+          <option value="{{ v.id }}" {% if active_ver and v.id == active_ver.id %}selected{% endif %}>
+            v{{ v.version_num }} · {{ v.design_status|title }} ({{ v.created_at.strftime('%Y-%m-%d %H:%M') if v.created_at else '' }})
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+      <input type="hidden" name="floor" value="{{ floor_level }}">
+      <input type="hidden" name="view" value="{{ view_mode }}">
+      <input type="hidden" name="unit" value="{{ disp_unit }}">
+      <button class="button" type="submit">Load Revision</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <form method="post" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="generate_layout">
+    <input type="hidden" name="unit" value="{{ disp_unit }}">
+    <label>Floor-to-Floor Height (m)
+      <input type="number" name="floor_height_m" step="0.05" min="2.4" max="6.0" value="{{ bm.floors[0].floor_height_m if bm.floors else 3.0 }}" required>
+    </label>
+    <label>Slab Thickness (m)
+      <input type="number" name="slab_thickness_m" step="0.01" min="0.10" max="0.45" value="{{ bm.floors[0].slab_thickness_m if bm.floors else 0.15 }}" required>
+    </label>
+    <label>External Wall Thickness (m)
+      <input type="number" name="ext_wall_m" step="0.005" min="0.10" max="0.60" value="0.23" required>
+    </label>
+    <label>Internal Partition Wall (m)
+      <input type="number" name="int_wall_m" step="0.005" min="0.075" max="0.35" value="0.115" required>
+    </label>
+    <label>Target Ground Floor Plinth ({{ 'sq.ft' if disp_unit == 'ft' else 'm²' }})
+      <input type="number" name="target_ground_footprint" step="1" min="10" value="{{ default_target_fp }}">
+    </label>
+    <label>Bedrooms / Typical Floor
+      <input type="number" name="bedrooms_per_floor" min="0" max="50" value="{{ bm.program.get('bedrooms_per_floor', 3) }}">
+    </label>
+    <label>Bathrooms / Typical Floor
+      <input type="number" name="bathrooms_per_floor" min="0" max="50" value="{{ bm.program.get('bathrooms_per_floor', 2) }}">
+    </label>
+    <label>Kitchens / Floor
+      <input type="number" name="kitchen_per_floor" min="0" max="20" value="{{ bm.program.get('kitchen_per_floor', 1) }}">
+    </label>
+    <div class="full actions">
+      <button type="submit" class="button primary">Generate Preliminary Vastu-Informed 2D Layout →</button>
+    </div>
+  </form>
+</section>
+
+{% if area_summary and bm.rooms %}
+<div class="metrics">
+  <div class="metric">
+    <span>Ground Plinth &amp; Coverage</span>
+    <strong>{{ "{:,.2f}".format(area_summary.ground_floor_footprint_sqft) }} sq.ft ({{ "%.1f"|format(area_summary.ground_coverage_percent) }}%)</strong>
+    <small>{{ "%.2f"|format(area_summary.ground_floor_footprint) }} m² · Open Space: {{ "%.2f"|format(area_summary.open_space) }} m²</small>
+  </div>
+  <div class="metric">
+    <span>Total Plinth Area (All Floors)</span>
+    <strong>{{ "{:,.2f}".format(area_summary.total_plinth_area_sqft) }} sq.ft</strong>
+    <small>{{ "%.2f"|format(area_summary.total_plinth_area) }} m² (Wall-to-wall IS 3861)</small>
+  </div>
+  <div class="metric">
+    <span>Net Usable Carpet Area</span>
+    <strong>{{ "{:,.2f}".format(area_summary.total_carpet_area_sqft) }} sq.ft</strong>
+    <small>{{ "%.2f"|format(area_summary.total_carpet_area) }} m² (Excl. walls &amp; balconies)</small>
+  </div>
+  <div class="metric accent">
+    <span>Total Built-Up &amp; Achieved FAR</span>
+    <strong>{{ "{:,.2f}".format(area_summary.total_built_up_area_sqft) }} sq.ft (FAR {{ "%.2f"|format(area_summary.achieved_far) }})</strong>
+    <small>Limit FAR {{ "%.2f"|format(area_summary.permissible_far) }} · {{ "COMPLIANT" if area_summary.far_compliant else "EXCEEDS LIMIT" }}</small>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>2. Interactive 2D Architectural &amp; MEP CAD Drawing</h2>
+      <p class="muted small">{{ area_summary.distinction_note }}</p>
+    </div>
+    <form method="get" class="actions">
+      {% if active_ver %}<input type="hidden" name="version_id" value="{{ active_ver.id }}">{% endif %}
+      <select name="floor">
+        {% for fl in bm.floors %}
+        <option value="{{ fl.level_index }}" {% if fl.level_index == floor_level %}selected{% endif %}>{{ fl.name }}</option>
+        {% endfor %}
+      </select>
+      <select name="view">
+        <option value="floor_plan" {% if view_mode == 'floor_plan' %}selected{% endif %}>2D Floor Plan</option>
+        <option value="front_elevation" {% if view_mode == 'front_elevation' %}selected{% endif %}>Front Elevation</option>
+        <option value="section_aa" {% if view_mode == 'section_aa' %}selected{% endif %}>Section A-A</option>
+      </select>
+      <select name="unit">
+        <option value="ft" {% if disp_unit == 'ft' %}selected{% endif %}>Feet (ft)</option>
+        <option value="m" {% if disp_unit == 'm' %}selected{% endif %}>Meters (m)</option>
+      </select>
+      <select name="services">
+        <option value="1" {% if show_services %}selected{% endif %}>Show Electrical &amp; Plumbing</option>
+        <option value="0" {% if not show_services %}selected{% endif %}>Architecture Only</option>
+      </select>
+      <button type="submit" class="button">Refresh 2D View</button>
+    </form>
+  </div>
+
+  <div class="cad-2d-frame">
+    <img src="{{ url_for('project_floor_plan_svg', project_id=project.id, version_id=active_ver.id if active_ver else '', floor=floor_level, view=view_mode, unit=disp_unit, services='1' if show_services else '0') }}"
+         alt="2D CAD {{ view_mode }} for Floor {{ floor_level }}">
+  </div>
+</section>
+
+<section class="panel">
+  <h2 style="margin-top:0">3. Floor-Wise Plinth, Carpet &amp; Built-Up Breakdown</h2>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>Floor</th>
+          <th>Plinth Area (m²)</th>
+          <th>Plinth Area (sq.ft)</th>
+          <th>Wall Deduction (m²)</th>
+          <th>Carpet Area (m²)</th>
+          <th>Balcony / Open (m²)</th>
+          <th>Built-Up Area (m²)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for flr in area_summary.floors_detailed %}
+        <tr>
+          <td><strong>{{ flr.floor }}</strong></td>
+          <td>{{ "%.2f"|format(flr.plinth_area) }}</td>
+          <td>{{ "{:,.2f}".format(flr.plinth_sqft) }}</td>
+          <td>-{{ "%.2f"|format(flr.wall_deduction_m2) }}</td>
+          <td><strong>{{ "%.2f"|format(flr.carpet_area) }}</strong></td>
+          <td>{{ "%.2f"|format(flr.balcony_area) }}</td>
+          <td>{{ "%.2f"|format(flr.built_up_area) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>4. Edit Room Dimensions (Creates New Saved Revision)</h2>
+      <p class="muted small">Edit any room's coordinates or dimensions below (currently displayed in <strong>{{ disp_unit }}</strong>). Saving automatically rebuilds walls, columns, slabs, openings, stairs, and 2D CAD/DXF geometry.</p>
+    </div>
+  </div>
+  <form method="post" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="save_edited_rooms">
+    <input type="hidden" name="active_floor_level" value="{{ floor_level }}">
+    <input type="hidden" name="edit_unit" value="{{ disp_unit }}">
+    <input type="hidden" name="unit" value="{{ disp_unit }}">
+    {% set conv = m_to_ft if disp_unit == 'ft' else 1.0 %}
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>Room Name</th>
+            <th>Usage</th>
+            <th>Vastu Zone</th>
+            <th>X ({{ disp_unit }})</th>
+            <th>Y ({{ disp_unit }})</th>
+            <th>Width ({{ disp_unit }})</th>
+            <th>Length ({{ disp_unit }})</th>
+            <th>Type</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in active_rooms %}
+          <tr>
+            <td>
+              <input type="hidden" name="room_id[]" value="{{ r.room_id }}">
+              <input name="room_name[]" value="{{ r.name }}" required>
+            </td>
+            <td><input name="room_usage[]" value="{{ r.usage }}" required></td>
+            <td><input name="room_zone[]" value="{{ r.vastu_zone }}"></td>
+            <td><input type="number" step="0.05" min="0" name="room_x[]" value="{{ '%.2f'|format(r.x_m * conv) }}" required></td>
+            <td><input type="number" step="0.05" min="0" name="room_y[]" value="{{ '%.2f'|format(r.y_m * conv) }}" required></td>
+            <td><input type="number" step="0.05" min="0.5" name="room_width[]" value="{{ '%.2f'|format(r.width_m * conv) }}" required></td>
+            <td><input type="number" step="0.05" min="0.5" name="room_length[]" value="{{ '%.2f'|format(r.length_m * conv) }}" required></td>
+            <td>
+              <select name="room_enclosed[]">
+                <option value="1" {% if r.is_enclosed %}selected{% endif %}>Enclosed</option>
+                <option value="0" {% if not r.is_enclosed %}selected{% endif %}>Open/Balcony</option>
+              </select>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="actions">
+      <button type="submit" class="button primary">Save Edited Room Revision &amp; Rebuild 2D CAD →</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel two-col">
+  <div>
+    <h3 style="margin-top:0">Doors &amp; Windows on Active Floor ({{ active_doors|length }} Doors · {{ active_windows|length }} Windows)</h3>
+    <ul class="small">
+      {% for d in active_doors %}
+      <li><strong>{{ d.opening_id }} (Door)</strong> on {{ d.wall_id }} · {{ "%.2f"|format(d.width_m) }}×{{ "%.2f"|format(d.height_m) }} m</li>
+      {% endfor %}
+      {% for w in active_windows %}
+      <li><strong>{{ w.opening_id }} (Window)</strong> on {{ w.wall_id }} · {{ "%.2f"|format(w.width_m) }}×{{ "%.2f"|format(w.height_m) }} m (Sill {{ "%.2f"|format(w.sill_height_m) }} m)</li>
+      {% endfor %}
+    </ul>
+  </div>
+  <div>
+    <h3 style="margin-top:0">Staircase Schedule &amp; Design Approval</h3>
+    <ul class="small">
+      {% for st in active_stairs %}
+      <li><strong>{{ st.stair_id }}:</strong> {{ "%.2f"|format(st.width_m) }}×{{ "%.2f"|format(st.length_m) }} m · {{ st.risers }} risers ({{ "%.3f"|format(st.riser_m) }} m R / {{ "%.2f"|format(st.tread_m) }} m T)</li>
+      {% endfor %}
+    </ul>
+    {% if active_ver %}
+    <form method="post" class="actions" style="margin-top:12px">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="update_status">
+      <input type="hidden" name="version_id" value="{{ active_ver.id }}">
+      <select name="design_status">
+        <option value="preliminary" {% if active_ver.design_status == 'preliminary' %}selected{% endif %}>Preliminary Concept</option>
+        <option value="reviewed" {% if active_ver.design_status == 'reviewed' %}selected{% endif %}>Engineer Reviewed</option>
+        <option value="approved" {% if active_ver.design_status == 'approved' %}selected{% endif %}>Approved for Cost Sync</option>
+      </select>
+      <button type="submit" class="button">Update Design Status</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
+{% endblock %}

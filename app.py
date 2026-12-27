@@ -12,6 +12,7 @@ import click
 
 from flask import (
     Flask,
+    Response,
     abort,
     flash,
     g,
@@ -100,11 +101,25 @@ from design_studio import (
     resolve_design_storage_dir,
     resolve_stored_file_path,
 )
+from design_studio.building_design import (
+    ZoningRulesConfig,
+    apply_edited_rooms_to_model,
+    calculate_building_area,
+    compute_allowable_envelope,
+    compute_model_area_breakdown,
+    generate_preliminary_design,
+)
 from design_studio.building_model import (
     FloorSpec,
     SetbackSpec,
     SiteSpec,
     create_empty_building_model,
+    validate_building_model,
+)
+from design_studio.floor_plan import (
+    SUPPORTED_2D_VIEWS,
+    export_2d_dxf,
+    render_2d_svg,
 )
 from design_studio.site_analysis import (
     ALLOWED_DIRECTIONS,
@@ -116,7 +131,7 @@ from design_studio.site_analysis import (
     calculate_site_and_setback_analysis,
     validate_site_photo_upload,
 )
-from design_studio.units import from_meters, from_sqm, to_meters
+from design_studio.units import FT_TO_M, M_TO_FT, from_meters, from_sqm, to_meters, to_sqm
 from design_studio.vastu_engine import (
     VASTU_TRADITIONS,
     default_vastu_placements,
@@ -5902,6 +5917,387 @@ def create_app(test_config: dict | None = None) -> Flask:
         resp = send_file(resolved, conditional=False)
         resp.headers["X-Content-Type-Options"] = "nosniff"
         return resp
+
+    def _persist_building_revision(
+        project_obj: Project,
+        survey_id: int | None,
+        user_id: int,
+        bm,
+        area_summary: dict,
+        design_status: str = "preliminary",
+    ) -> BuildingModelVersion:
+        next_ver = (
+            db.session.query(db.func.coalesce(db.func.max(BuildingModelVersion.version_num), 0))
+            .filter_by(project_id=project_obj.id)
+            .scalar()
+            + 1
+        )
+        bm.design_status = design_status
+        mv = BuildingModelVersion(
+            project_id=project_obj.id,
+            site_survey_id=survey_id,
+            created_by_user_id=user_id,
+            version_num=next_ver,
+            design_status=design_status,
+            model_json=bm.model_dump_json(),
+            nbc_far_check_json=json.dumps(area_summary),
+        )
+        db.session.add(mv)
+        db.session.flush()
+
+        floor_row_map: dict[int, BuildingFloor] = {}
+        for fl in bm.floors:
+            fl_area = next(
+                (float(x.get("plinth_area", 0.0)) for x in area_summary.get("floors_detailed", []) if x.get("level_index") == fl.level_index),
+                0.0,
+            )
+            bf = BuildingFloor(
+                model_version_id=mv.id,
+                level_index=fl.level_index,
+                name=fl.name[:60],
+                elevation_m=fl.elevation_m,
+                floor_height_m=fl.floor_height_m,
+                slab_thickness_m=fl.slab_thickness_m,
+                area_m2=fl_area,
+            )
+            db.session.add(bf)
+            db.session.flush()
+            floor_row_map[fl.level_index] = bf
+
+        for mat in bm.materials:
+            db.session.add(
+                BuildingMaterial(
+                    model_version_id=mv.id,
+                    name=mat.specification[:80],
+                    category=mat.category[:60],
+                    concrete_grade=mat.grade[:40],
+                    specs_json=json.dumps(mat.model_dump()),
+                )
+            )
+
+        for rm in bm.rooms:
+            bf = floor_row_map.get(rm.floor_level)
+            db.session.add(
+                BuildingRoom(
+                    model_version_id=mv.id,
+                    floor_id=bf.id if bf else None,
+                    name=rm.name[:80],
+                    usage_type=rm.usage[:40],
+                    x_m=rm.x_m,
+                    y_m=rm.y_m,
+                    width_m=rm.width_m,
+                    length_m=rm.length_m,
+                    area_m2=round(rm.width_m * rm.length_m, 3),
+                )
+            )
+
+        for el_type, coll in (
+            ("wall", bm.walls),
+            ("column", bm.columns),
+            ("slab", bm.slabs),
+            ("door", bm.doors),
+            ("window", bm.windows),
+            ("stair", bm.stairs),
+        ):
+            for el in coll:
+                bf = floor_row_map.get(el.floor_level)
+                db.session.add(
+                    BuildingElement(
+                        model_version_id=mv.id,
+                        floor_id=bf.id if bf else None,
+                        element_type=el_type,
+                        geometry_json=json.dumps(el.model_dump()),
+                    )
+                )
+
+        for asmp in bm.assumptions:
+            db.session.add(
+                DesignAssumption(
+                    model_version_id=mv.id,
+                    field_key=asmp.field_key[:80],
+                    assumption_text=asmp.note[:250],
+                    source=asmp.source[:30],
+                    approved=bool(asmp.approved),
+                )
+            )
+        return mv
+
+    def _resolve_planner_revision(project_obj: Project):
+        versions = BuildingModelVersion.query.filter_by(project_id=project_obj.id).order_by(
+            BuildingModelVersion.version_num.desc()
+        ).all()
+        req_ver_id = request.values.get("version_id", type=int)
+        active_ver = None
+        if req_ver_id:
+            active_ver = next((v for v in versions if v.id == req_ver_id), None)
+        if active_ver is None and versions:
+            active_ver = versions[0]
+
+        latest_survey = SiteSurvey.query.filter_by(project_id=project_obj.id).order_by(SiteSurvey.id.desc()).first()
+        if active_ver and active_ver.model_json and active_ver.model_json != "{}":
+            bm = validate_building_model(json.loads(active_ver.model_json))
+        else:
+            p_cat = project_obj.building_type if project_obj.building_type in DESIGN_CATEGORIES else "Residential"
+            bm = create_empty_building_model(
+                project_type=p_cat,
+                building_type=f"G+{max(0, int(project_obj.floors or 3) - 1)}",
+                plot_width_m=round(40.0 * FT_TO_M, 3),
+                plot_length_m=round(60.0 * FT_TO_M, 3),
+                road_width_m=round(30.0 * FT_TO_M, 3),
+                orientation="North",
+            )
+            bm.floors = [
+                FloorSpec(level_index=i, name="Ground Floor" if i == 0 else f"Floor {i}", elevation_m=round(i * 3.0, 2))
+                for i in range(max(1, int(project_obj.floors or 3)))
+            ]
+        return versions, active_ver, latest_survey, bm
+
+    @application.route("/projects/<int:project_id>/floor-planner", methods=["GET", "POST"])
+    @login_required
+    def project_floor_planner(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        versions, active_ver, latest_survey, bm = _resolve_planner_revision(project)
+
+        view_mode = (request.values.get("view") or "floor_plan").strip()
+        if view_mode not in SUPPORTED_2D_VIEWS:
+            view_mode = "floor_plan"
+        disp_unit = (request.values.get("unit") or bm.site.display_unit or "ft").strip().lower()
+        if disp_unit not in ("ft", "m"):
+            disp_unit = "ft"
+        floor_level = request.values.get("floor", type=int)
+        if floor_level is None:
+            floor_level = bm.floors[0].level_index if bm.floors else 0
+        show_services = request.values.get("services", "1") != "0"
+
+        max_cov = float(latest_survey.max_ground_coverage_pct if latest_survey else 60.0)
+        max_far = float(latest_survey.max_far if latest_survey else 2.0)
+
+        if request.method == "POST":
+            action = (request.form.get("action") or "generate_layout").strip()
+            try:
+                if action == "generate_layout":
+                    fh = safe_float(request.form.get("floor_height_m") or "3.0", "Floor height (m)", min_value=2.4, max_value=6.0)
+                    st = safe_float(request.form.get("slab_thickness_m") or "0.15", "Slab thickness (m)", min_value=0.10, max_value=0.45)
+                    ew = safe_float(request.form.get("ext_wall_m") or "0.23", "External wall thickness (m)", min_value=0.10, max_value=0.60)
+                    iw = safe_float(request.form.get("int_wall_m") or "0.115", "Internal wall thickness (m)", min_value=0.075, max_value=0.35)
+                    fp_raw = optional_float(request.form.get("target_ground_footprint"), "Target ground plinth area", min_value=1.0)
+                    fp_m2 = (
+                        to_sqm(fp_raw, "sqft" if disp_unit == "ft" else "m2", "Target ground plinth")
+                        if fp_raw
+                        else (latest_survey.proposed_ground_footprint_m2 if latest_survey else None)
+                    )
+                    prog = dict(bm.program or {})
+                    if latest_survey and latest_survey.program_json:
+                        try:
+                            prog.update(json.loads(latest_survey.program_json))
+                        except (json.JSONDecodeError, TypeError):
+                            pass
+                    for pkey in ("bedrooms_per_floor", "bathrooms_per_floor", "kitchen_per_floor", "parking_spaces", "pooja_room", "balcony"):
+                        if request.form.get(pkey) not in (None, ""):
+                            prog[pkey] = safe_int(request.form.get(pkey), pkey, min_value=0, max_value=50)
+                    if "lift_required" in request.form:
+                        prog["lift_required"] = "1" if request.form.get("lift_required") == "1" else "0"
+
+                    bm = generate_preliminary_design(
+                        bm,
+                        program=prog,
+                        floor_height_m=fh,
+                        slab_thickness_m=st,
+                        target_ground_footprint_m2=fp_m2,
+                        ext_wall_m=ew,
+                        int_wall_m=iw,
+                    )
+                    area_summary = compute_model_area_breakdown(bm, max_far=max_far, max_coverage_pct=max_cov)
+                    new_ver = _persist_building_revision(
+                        project,
+                        latest_survey.id if latest_survey else None,
+                        g.current_user.id,
+                        bm,
+                        area_summary,
+                        design_status="preliminary",
+                    )
+                    db.session.commit()
+                    flash(
+                        f"Generated & saved Revision v{new_ver.version_num} ({len(bm.rooms)} rooms, {len(bm.walls)} walls, "
+                        f"Plinth {area_summary['total_plinth_area']:.2f} m² / FAR {area_summary['achieved_far']:.2f}).",
+                        "success",
+                    )
+                    return redirect(url_for("project_floor_planner", project_id=project.id, version_id=new_ver.id, unit=disp_unit, floor=floor_level))
+
+                if action == "save_edited_rooms":
+                    edit_unit = (request.form.get("edit_unit") or disp_unit).strip().lower()
+                    target_lvl = safe_int(request.form.get("active_floor_level"), "Target floor level", min_value=-3, max_value=100)
+                    ew = safe_float(request.form.get("ext_wall_m") or "0.23", "External wall thickness (m)", min_value=0.10, max_value=0.60)
+                    iw = safe_float(request.form.get("int_wall_m") or "0.115", "Internal wall thickness (m)", min_value=0.075, max_value=0.35)
+
+                    r_ids = request.form.getlist("room_id[]")
+                    r_names = request.form.getlist("room_name[]")
+                    r_usages = request.form.getlist("room_usage[]")
+                    r_xs = request.form.getlist("room_x[]")
+                    r_ys = request.form.getlist("room_y[]")
+                    r_ws = request.form.getlist("room_width[]")
+                    r_ls = request.form.getlist("room_length[]")
+                    r_zones = request.form.getlist("room_zone[]")
+                    r_enc = request.form.getlist("room_enclosed[]")
+
+                    edited_list = []
+                    for i, rid in enumerate(r_ids):
+                        x_v = safe_float(r_xs[i], f"Room {i+1} X", min_value=0.0, max_value=5000.0)
+                        y_v = safe_float(r_ys[i], f"Room {i+1} Y", min_value=0.0, max_value=5000.0)
+                        w_v = safe_float(r_ws[i], f"Room {i+1} Width", min_value=0.4, max_value=500.0)
+                        l_v = safe_float(r_ls[i], f"Room {i+1} Length", min_value=0.4, max_value=500.0)
+                        if edit_unit == "ft":
+                            x_v = to_meters(x_v, "ft", allow_zero=True)
+                            y_v = to_meters(y_v, "ft", allow_zero=True)
+                            w_v = to_meters(w_v, "ft")
+                            l_v = to_meters(l_v, "ft")
+                        edited_list.append(
+                            {
+                                "room_id": rid.strip(),
+                                "name": r_names[i].strip(),
+                                "usage": r_usages[i].strip(),
+                                "x_m": round(x_v, 3),
+                                "y_m": round(y_v, 3),
+                                "width_m": round(w_v, 3),
+                                "length_m": round(l_v, 3),
+                                "vastu_zone": r_zones[i].strip() if i < len(r_zones) else "",
+                                "is_enclosed": (r_enc[i] == "1") if i < len(r_enc) else True,
+                            }
+                        )
+
+                    bm = apply_edited_rooms_to_model(bm, target_lvl, edited_list, ext_wall_m=ew, int_wall_m=iw)
+                    area_summary = compute_model_area_breakdown(bm, max_far=max_far, max_coverage_pct=max_cov)
+                    new_ver = _persist_building_revision(
+                        project,
+                        latest_survey.id if latest_survey else None,
+                        g.current_user.id,
+                        bm,
+                        area_summary,
+                        design_status="reviewed",
+                    )
+                    db.session.commit()
+                    flash(
+                        f"Saved Edited Floor Revision v{new_ver.version_num} (Floor {target_lvl}; "
+                        f"Carpet Area {area_summary['total_carpet_area']:.2f} m² / Built-up {area_summary['total_built_up_area']:.2f} m²).",
+                        "success",
+                    )
+                    return redirect(url_for("project_floor_planner", project_id=project.id, version_id=new_ver.id, unit=disp_unit, floor=target_lvl))
+
+                if action == "update_status" and active_ver is not None:
+                    new_status = (request.form.get("design_status") or "reviewed").strip()
+                    if new_status not in ("preliminary", "reviewed", "approved"):
+                        raise DesignStudioValidationError("Design status must be preliminary, reviewed, or approved.")
+                    active_ver.design_status = new_status
+                    bm.design_status = new_status
+                    for a in bm.assumptions:
+                        if new_status == "approved":
+                            a.approved = True
+                    active_ver.model_json = bm.model_dump_json()
+                    for row_a in active_ver.assumptions:
+                        if new_status == "approved":
+                            row_a.approved = True
+                    db.session.commit()
+                    flash(f"Revision v{active_ver.version_num} marked as '{new_status}'.", "success")
+                    return redirect(url_for("project_floor_planner", project_id=project.id, version_id=active_ver.id, unit=disp_unit, floor=floor_level))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(f"Building Planner validation error: {exc}", "error")
+
+        area_summary = None
+        if bm.rooms:
+            area_summary = compute_model_area_breakdown(bm, max_far=max_far, max_coverage_pct=max_cov)
+
+        active_rooms = [r for r in bm.rooms if r.floor_level == floor_level]
+        active_doors = [d for d in bm.doors if d.floor_level == floor_level]
+        active_windows = [w for w in bm.windows if w.floor_level == floor_level]
+        active_stairs = [s for s in bm.stairs if s.floor_level == floor_level]
+
+        default_target_fp = (
+            f"{from_sqm(latest_survey.proposed_ground_footprint_m2, 'sqft' if disp_unit == 'ft' else 'm2'):.1f}"
+            if latest_survey and latest_survey.proposed_ground_footprint_m2
+            else ("1200" if disp_unit == "ft" else "111.5")
+        )
+
+        return render_template(
+            "studio/floor_planner.html",
+            project=project,
+            versions=versions,
+            active_ver=active_ver,
+            bm=bm,
+            area_summary=area_summary,
+            active_rooms=active_rooms,
+            active_doors=active_doors,
+            active_windows=active_windows,
+            active_stairs=active_stairs,
+            floor_level=floor_level,
+            view_mode=view_mode,
+            disp_unit=disp_unit,
+            show_services=show_services,
+            m_to_ft=M_TO_FT,
+            default_target_fp=default_target_fp,
+            max_far=max_far,
+            max_cov=max_cov,
+            latest_survey=latest_survey,
+        )
+
+    @application.route("/projects/<int:project_id>/floor-planner/plan.svg")
+    @login_required
+    def project_floor_plan_svg(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, _active_ver, _survey, bm = _resolve_planner_revision(project)
+        floor_level = request.args.get("floor", default=0, type=int)
+        view_mode = (request.args.get("view") or "floor_plan").strip()
+        disp_unit = (request.args.get("unit") or "ft").strip().lower()
+        show_services = request.args.get("services", "1") != "0"
+        if not bm.rooms:
+            abort(404)
+        svg_text = render_2d_svg(
+            bm,
+            floor_level=floor_level,
+            view=view_mode if view_mode in SUPPORTED_2D_VIEWS else "floor_plan",
+            show_services=show_services,
+            unit=disp_unit if disp_unit in ("ft", "m") else "ft",
+        )
+        as_dl = request.args.get("download") == "1"
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if as_dl:
+            headers["Content-Disposition"] = f'attachment; filename="project_{project.id}_floor_{floor_level}_{view_mode}.svg"'
+        return Response(svg_text, mimetype="image/svg+xml", headers=headers)
+
+    @application.route("/projects/<int:project_id>/floor-planner/export.dxf")
+    @login_required
+    def project_floor_plan_dxf(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, active_ver, _survey, bm = _resolve_planner_revision(project)
+        floor_level = request.args.get("floor", default=0, type=int)
+        disp_unit = (request.args.get("unit") or "m").strip().lower()
+        if disp_unit not in ("ft", "m"):
+            disp_unit = "m"
+        if not bm.rooms:
+            flash("Generate a preliminary 2D floor plan before exporting AutoCAD DXF.", "error")
+            return redirect(url_for("project_floor_planner", project_id=project.id))
+
+        dxf_bytes = export_2d_dxf(bm, floor_level=floor_level, unit=disp_unit)
+        storage_dir = resolve_design_storage_dir(application.config["UPLOAD_DIR"], project.id)
+        safe_fn = build_safe_stored_filename(f"floor_{floor_level}_{disp_unit}.dxf", "dxf")
+        (storage_dir / safe_fn).write_bytes(dxf_bytes)
+        db.session.add(
+            DesignFile(
+                project_id=project.id,
+                model_version_id=active_ver.id if active_ver else None,
+                file_kind="dxf",
+                stored_path=f"project_{project.id}/{safe_fn}",
+                sha256=hashlib.sha256(dxf_bytes).hexdigest(),
+                byte_size=len(dxf_bytes),
+            )
+        )
+        db.session.commit()
+        return send_file(
+            BytesIO(dxf_bytes),
+            as_attachment=True,
+            download_name=f"AI_BIM_Project_{project.id}_Floor_{floor_level}_{disp_unit}.dxf",
+            mimetype="application/dxf",
+        )
 
     @application.cli.command("reset-password")
     @click.argument("username")

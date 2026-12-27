@@ -61,6 +61,7 @@ from design_studio.building_model import (  # noqa: E402
     create_empty_building_model,
     validate_building_model,
 )
+from design_studio.building_services import compute_services_schedule  # noqa: E402
 from design_studio.design_reports import build_design_report_payload  # noqa: E402
 from design_studio.estimation_bridge import summarize_estimable_elements, sync_building_model_to_boq  # noqa: E402
 from design_studio.floor_plan import render_2d_svg  # noqa: E402
@@ -98,10 +99,13 @@ def test_design_studio_module_registry_and_pending_phase_guards():
     model = create_empty_building_model(project_type="Residential", building_type="G+2")
     with pytest.raises(DesignStudioValidationError):
         analyze_site_survey()
+    with pytest.raises(DesignStudioValidationError):
+        generate_preliminary_design(None)
+    with pytest.raises(DesignStudioValidationError):
+        render_2d_svg(model)
 
     for call in (
-        lambda: generate_preliminary_design(),
-        lambda: render_2d_svg(model),
+        lambda: compute_services_schedule(),
         lambda: export_glb_bytes(model),
         lambda: export_ifc4_text(model),
         lambda: run_preliminary_checks(model),

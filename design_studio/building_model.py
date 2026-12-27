@@ -67,6 +67,8 @@ class RoomSpec(BaseModel):
     y_m: float = Field(ge=0.0, le=5000.0)
     width_m: float = Field(gt=0.3, le=500.0)
     length_m: float = Field(gt=0.3, le=500.0)
+    vastu_zone: str = Field(default="", max_length=32)
+    is_enclosed: bool = True
 
 
 class WallSpec(BaseModel):
@@ -136,6 +138,33 @@ class OpeningSpec(BaseModel):
     width_m: float = Field(gt=0.2, le=20.0)
     height_m: float = Field(gt=0.2, le=10.0)
     sill_height_m: float = Field(default=0.0, ge=0.0, le=5.0)
+    offset_m: Optional[float] = Field(default=None, ge=0.0, le=500.0)
+    swing_inward: bool = True
+
+
+class StairSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stair_id: str = Field(min_length=1, max_length=40)
+    floor_level: int = Field(ge=-3, le=100)
+    x_m: float = Field(ge=0.0, le=5000.0)
+    y_m: float = Field(ge=0.0, le=5000.0)
+    width_m: float = Field(gt=0.5, le=50.0)
+    length_m: float = Field(gt=0.5, le=50.0)
+    risers: int = Field(default=17, ge=4, le=100)
+    tread_m: float = Field(default=0.27, ge=0.2, le=0.5)
+    riser_m: float = Field(default=0.175, ge=0.1, le=0.25)
+    flight_direction: str = Field(default="N", max_length=8)
+
+
+class ServicePointSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    point_id: str = Field(min_length=1, max_length=40)
+    floor_level: int = Field(ge=-3, le=100)
+    discipline: Literal["electrical", "plumbing", "drainage"]
+    symbol: str = Field(min_length=1, max_length=32)
+    x_m: float = Field(ge=0.0, le=5000.0)
+    y_m: float = Field(ge=0.0, le=5000.0)
+    label: str = Field(default="", max_length=60)
 
 
 class MaterialSpec(BaseModel):
@@ -174,6 +203,8 @@ class BuildingModel(BaseModel):
     footings: list[FootingSpec] = Field(default_factory=list)
     doors: list[OpeningSpec] = Field(default_factory=list)
     windows: list[OpeningSpec] = Field(default_factory=list)
+    stairs: list[StairSpec] = Field(default_factory=list)
+    service_points: list[ServicePointSpec] = Field(default_factory=list)
     materials: list[MaterialSpec] = Field(default_factory=list)
     assumptions: list[AssumptionSpec] = Field(default_factory=list)
     unknowns: list[str] = Field(default_factory=list)
@@ -184,7 +215,7 @@ class BuildingModel(BaseModel):
     def _ensure_consistent_levels(self):
         defined_levels = {f.level_index for f in self.floors}
         if defined_levels:
-            for coll_name in ("rooms", "walls", "columns", "beams", "slabs"):
+            for coll_name in ("rooms", "walls", "columns", "beams", "slabs", "stairs", "service_points"):
                 for item in getattr(self, coll_name):
                     if item.floor_level not in defined_levels:
                         raise ValueError(
@@ -262,6 +293,8 @@ def compute_model_metrics(model: BuildingModel) -> dict:
         "beam_count": len(model.beams),
         "footing_count": len(model.footings),
         "opening_count": len(model.doors) + len(model.windows),
+        "stair_count": len(model.stairs),
+        "service_point_count": len(model.service_points),
         "unapproved_assumptions": sum(1 for a in model.assumptions if not a.approved),
         "unknown_count": len(model.unknowns),
     }
