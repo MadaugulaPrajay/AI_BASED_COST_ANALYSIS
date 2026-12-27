@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}AI BIM VISION · Visualization, AR, Animation & Reports · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">AI BIM VISION · PHASE 7 RENDERING, AR, 4-PHASE ANIMATION &amp; ENGINEERING REPORTS</p>
+    <h1>{{ project.name }} — Visualization &amp; Master Reports</h1>
+    <p class="muted">
+      Architectural lighting presets, PNG render snapshots, 4-phase 3D construction timeline playback,
+      Augmented Reality GLB manifest (with desktop fallback), and unified PDF + 7-sheet Excel engineering packages.
+    </p>
+  </div>
+  <div class="actions">
+    <a class="button" href="{{ url_for('project_studio_3d', project_id=project.id) }}">← 3D BIM Studio</a>
+    <a class="button" href="{{ url_for('project_cost_bridge', project_id=project.id) }}">← Cost Bridge</a>
+    {% if bm.floors %}
+    <a class="button primary" href="{{ url_for('project_ai_bim_pdf', project_id=project.id) }}">Download Master PDF Package →</a>
+    <a class="button primary" href="{{ url_for('project_ai_bim_excel', project_id=project.id) }}">Export 7-Sheet Excel →</a>
+    {% endif %}
+  </div>
+</div>
+
+{% if not bm.rooms and not bm.slabs %}
+<section class="panel">
+  <h2>Generate a 2D/3D Building Layout First</h2>
+  <p class="muted">Open the <a href="{{ url_for('project_floor_planner', project_id=project.id) }}">2D Building Planner</a> and generate a layout to unlock 3D rendering, AR &amp; animation.</p>
+</section>
+{% else %}
+
+<section class="panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>1. 3D Rendering Presets &amp; 4-Phase Construction Animation Player</h2>
+      <p class="muted small">{{ render_spec.prompt_summary if render_spec else '' }}</p>
+    </div>
+    <div class="actions">
+      <button type="button" class="button primary" id="btn-play-animation">Play 4-Phase Build Animation →</button>
+      <button type="button" class="button" id="btn-capture-png">Capture 3D Render PNG</button>
+    </div>
+  </div>
+
+  <div class="form-grid" style="margin-bottom:12px">
+    <label>Architectural Lighting Preset
+      <select id="sel-render-preset">
+        {% for pkey, pmeta in presets.items() %}
+        <option value="{{ pkey }}" {% if preset == pkey %}selected{% endif %}>{{ pmeta.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Material Color Finish
+      <select id="sel-3d-theme">
+        {% for tkey, tmeta in themes.items() %}
+        <option value="{{ tkey }}" {% if theme == tkey %}selected{% endif %}>{{ tmeta.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="full">Construction Sequence Stage Scrubber (<strong id="lbl-anim-stage">Stage 4 (100%): Roof Parapet, OHT &amp; Complete Building</strong>)
+      <input type="range" id="rng-anim-stage" min="1" max="4" value="4">
+    </label>
+  </div>
+
+  <div class="canvas-3d-wrap">
+    <canvas id="studio-3d-canvas" width="960" height="480"
+            data-scene-url="{{ url_for('project_studio_3d_scene', project_id=project.id) }}"></canvas>
+  </div>
+
+  <div class="actions" style="margin-top:12px">
+    <form method="post" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="create_render_job">
+      <input type="hidden" name="preset" value="{{ preset }}">
+      <input type="hidden" name="theme" value="{{ theme }}">
+      <button type="submit" class="button">Log Architectural Render Job →</button>
+    </form>
+    <form method="post" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="action" value="create_anim_job">
+      <button type="submit" class="button">Save 4-Phase Animation Timeline →</button>
+    </form>
+  </div>
+</section>
+
+<section class="panel two-col">
+  <div>
+    <h2 style="margin-top:0">2. Augmented Reality (.glb / WebXR) Config</h2>
+    <ul class="small">
+      <li><strong>Authorized GLB Asset:</strong> <a href="{{ ar_manifest.glb_url }}">Download 3D .GLB Package</a></li>
+      <li><strong>Supported Mobile AR Modes:</strong> {{ ar_manifest.ar_supported_modes|join(", ") }}</li>
+      <li><strong>Plot Footprint for 1:1 Site AR:</strong> {{ ar_manifest.site_footprint_hint }}</li>
+      <li><strong>Scale Presets:</strong>
+        {% for sc in ar_manifest.scale_options %}{{ sc.label }}{% if not loop.last %} · {% endif %}{% endfor %}
+      </li>
+      <li><strong>Fallback Mode:</strong> {{ ar_manifest.desktop_fallback }}</li>
+    </ul>
+  </div>
+
+  <div>
+    <h2 style="margin-top:0">3. 4-Phase Construction Timeline ({{ timeline.total_duration_days }} Est. Days)</h2>
+    <table>
+      <thead><tr><th>Stage</th><th>Construction Sequence</th><th>Days</th><th>Progress</th></tr></thead>
+      <tbody>
+        {% for st in timeline.stages %}
+        <tr>
+          <td><strong>{{ st.code }}</strong></td>
+          <td class="small"><strong>{{ st.title }}</strong><br><span class="muted">{{ st.narration }}</span></td>
+          <td>{{ st.duration_days }}</td>
+          <td><span class="badge add">{{ st.progress_pct }}%</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% if jobs %}
+<section class="panel">
+  <h2 style="margin-top:0">4. Visualization &amp; Animation History</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Job Kind</th><th>Provider</th><th>Status</th><th>Description</th></tr></thead>
+    <tbody>
+      {% for j in jobs %}
+      <tr>
+        <td>#{{ j.id }}</td>
+        <td><span class="badge">{{ j.job_kind }}</span></td>
+        <td class="small">{{ j.provider }}</td>
+        <td><span class="badge add">{{ j.status|upper }}</span></td>
+        <td class="small">{{ j.prompt_summary }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% endif %}
+
+<script src="{{ url_for('static', filename='js/studio_3d.js') }}"></script>
+{% endblock %}

@@ -117,6 +117,8 @@ from design_studio.building_model import (
     create_empty_building_model,
     validate_building_model,
 )
+from design_studio.ai_video import build_construction_animation_timeline
+from design_studio.ar_visualization import build_ar_viewer_manifest
 from design_studio.bim_engine import (
     compare_bim_with_boq,
     export_ifc4_text,
@@ -127,6 +129,12 @@ from design_studio.building_3d import (
     build_threejs_scene_manifest,
     export_glb_bytes,
 )
+from design_studio.design_reports import (
+    build_design_report_payload,
+    render_ai_bim_excel_bytes,
+    render_ai_bim_pdf_bytes,
+)
+from design_studio.rendering import RENDER_PRESETS, RENDER_PRESET_DETAILS, create_render_job_spec
 from design_studio.building_services import (
     compute_services_schedule,
     derive_default_services_inputs,
@@ -6773,6 +6781,179 @@ def create_app(test_config: dict | None = None) -> Flask:
             totals=totals,
             aggregated=aggregated,
             today_iso=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        )
+
+    def _assemble_full_report_context(project_obj: Project):
+        _versions, active_ver, latest_survey, bm = _resolve_planner_revision(project_obj)
+        latest_vastu = VastuAssessment.query.filter_by(project_id=project_obj.id).order_by(VastuAssessment.id.desc()).first()
+        latest_plan = BuildingServicesPlan.query.filter_by(project_id=project_obj.id).order_by(
+            BuildingServicesPlan.id.desc()
+        ).first()
+
+        site_dict = json.loads(latest_survey.site_metrics_json or "{}") if latest_survey else {}
+        vastu_dict = json.loads(latest_vastu.mandala_findings_json or "{}") if latest_vastu else {}
+        services_dict = {}
+        if latest_plan:
+            try:
+                services_dict = {
+                    "water": json.loads(latest_plan.water_json or "{}"),
+                    "electrical": json.loads(latest_plan.electrical_json or "{}"),
+                    "sewage": json.loads(latest_plan.sewage_json or "{}"),
+                    "stormwater": json.loads(latest_plan.stormwater_json or "{}"),
+                }
+            except (json.JSONDecodeError, TypeError):
+                services_dict = {}
+
+        struct_dict = None
+        if bm.rooms or bm.slabs:
+            try:
+                struct_dict = run_preliminary_checks(
+                    bm,
+                    soil_sbc_kpa=latest_survey.soil_bearing_kpa if latest_survey else None,
+                )
+            except ValueError:
+                struct_dict = None
+
+        payload = build_design_report_payload(
+            bm,
+            project_name=project_obj.name,
+            location=project_obj.location or "",
+            site_analysis=site_dict,
+            vastu=vastu_dict,
+            services=services_dict,
+            structural=struct_dict,
+            boq_totals=project_totals(project_obj),
+            boq_items=project_obj.items,
+            bbs_rows=project_obj.bbs_rows,
+        )
+        return active_ver, bm, payload
+
+    @application.route("/projects/<int:project_id>/visualization", methods=["GET", "POST"])
+    @login_required
+    def project_visualization_studio(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        _versions, active_ver, _survey, bm = _resolve_planner_revision(project)
+        preset = (request.values.get("preset") or "daylight_exterior").strip()
+        if preset not in RENDER_PRESETS:
+            preset = "daylight_exterior"
+        theme = (request.values.get("theme") or "modern_sandstone").strip()
+        if theme not in ARCHITECTURAL_COLOR_THEMES:
+            theme = "modern_sandstone"
+
+        if request.method == "POST":
+            action = (request.form.get("action") or "create_render_job").strip()
+            try:
+                if action == "create_render_job":
+                    spec = create_render_job_spec(bm, preset=preset, theme=theme)
+                    db.session.add(
+                        VisualizationJob(
+                            project_id=project.id,
+                            model_version_id=active_ver.id if active_ver else None,
+                            job_kind="render",
+                            provider="local_pbr_canvas",
+                            status="completed",
+                            prompt_summary=spec["prompt_summary"][:300],
+                            completed_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                        )
+                    )
+                    db.session.commit()
+                    flash(f"Configured & logged render preset: {spec['preset_label']} ({spec['theme_label']}).", "success")
+                elif action == "create_anim_job":
+                    tl = build_construction_animation_timeline(bm)
+                    db.session.add(
+                        VisualizationJob(
+                            project_id=project.id,
+                            model_version_id=active_ver.id if active_ver else None,
+                            job_kind="phase_anim",
+                            provider="local_timeline_4stage",
+                            status="completed",
+                            prompt_summary=tl["ai_video_prompt_summary"][:300],
+                            completed_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                        )
+                    )
+                    db.session.commit()
+                    flash(f"Generated 4-phase construction timeline ({tl['total_duration_days']} estimated work days).", "success")
+                return redirect(url_for("project_visualization_studio", project_id=project.id, preset=preset, theme=theme))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(f"Visualization error: {exc}", "error")
+
+        timeline = None
+        render_spec = None
+        ar_manifest = build_ar_viewer_manifest(
+            project.id,
+            active_ver.id if active_ver else 0,
+            glb_url=url_for("project_studio_3d_glb", project_id=project.id, theme=theme),
+            plot_width_m=bm.site.plot_width_m,
+            plot_length_m=bm.site.plot_length_m,
+        )
+        if bm.rooms or bm.slabs:
+            timeline = build_construction_animation_timeline(bm)
+            render_spec = create_render_job_spec(bm, preset=preset, theme=theme)
+
+        jobs = VisualizationJob.query.filter_by(project_id=project.id).order_by(VisualizationJob.id.desc()).limit(10).all()
+        return render_template(
+            "studio/visualization.html",
+            project=project,
+            active_ver=active_ver,
+            bm=bm,
+            preset=preset,
+            theme=theme,
+            presets=RENDER_PRESET_DETAILS,
+            themes=ARCHITECTURAL_COLOR_THEMES,
+            render_spec=render_spec,
+            ar_manifest=ar_manifest,
+            timeline=timeline,
+            jobs=jobs,
+        )
+
+    @application.route("/projects/<int:project_id>/ai-bim-report.pdf")
+    @login_required
+    def project_ai_bim_pdf(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        try:
+            active_ver, bm, payload = _assemble_full_report_context(project)
+            pdf_bytes = render_ai_bim_pdf_bytes(bm, payload, boq_items=project.items)
+        except DesignStudioValidationError as exc:
+            flash(f"Cannot build PDF report yet: {exc}", "error")
+            return redirect(url_for("project_site_analysis", project_id=project.id))
+
+        storage_dir = resolve_design_storage_dir(application.config["UPLOAD_DIR"], project.id)
+        safe_fn = build_safe_stored_filename(f"ai_bim_report_{project.id}.pdf", "pdf")
+        (storage_dir / safe_fn).write_bytes(pdf_bytes)
+        db.session.add(
+            DesignFile(
+                project_id=project.id,
+                model_version_id=active_ver.id if active_ver else None,
+                file_kind="design_pdf",
+                stored_path=f"project_{project.id}/{safe_fn}",
+                sha256=hashlib.sha256(pdf_bytes).hexdigest(),
+                byte_size=len(pdf_bytes),
+            )
+        )
+        db.session.commit()
+        return send_file(
+            BytesIO(pdf_bytes),
+            as_attachment=True,
+            download_name=f"AI_BIM_VISION_Report_{project.id}.pdf",
+            mimetype="application/pdf",
+        )
+
+    @application.route("/projects/<int:project_id>/ai-bim-report.xlsx")
+    @login_required
+    def project_ai_bim_excel(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        try:
+            _active_ver, bm, payload = _assemble_full_report_context(project)
+            xlsx_bytes = render_ai_bim_excel_bytes(bm, payload, boq_items=project.items)
+        except DesignStudioValidationError as exc:
+            flash(f"Cannot build Excel report yet: {exc}", "error")
+            return redirect(url_for("project_site_analysis", project_id=project.id))
+        return send_file(
+            BytesIO(xlsx_bytes),
+            as_attachment=True,
+            download_name=f"AI_BIM_VISION_Workbook_{project.id}.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
 
     @application.cli.command("reset-password")

@@ -9,6 +9,10 @@
   var showFootings = false;
   var cutawayRoof = false;
   var autoRotate = false;
+  var animRolesFilter = null;
+  var animTimer = null;
+  var skyColors = ["#e6f1fa", "#f7fbff"];
+  var sunLight = [0.55, 0.75, 0.36];
 
   var cam = {
     yaw: 0.72,
@@ -57,8 +61,8 @@
 
     // Subtle sky-to-drafting background gradient
     var grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, "#e6f1fa");
-    grad.addColorStop(1, "#f7fbff");
+    grad.addColorStop(0, skyColors[0]);
+    grad.addColorStop(1, skyColors[1]);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
@@ -75,15 +79,16 @@
     var facesToDraw = [];
 
     // Light direction normalized
-    var lx = 0.55;
-    var ly = 0.75;
-    var lz = 0.36;
+    var lx = sunLight[0];
+    var ly = sunLight[1];
+    var lz = sunLight[2];
 
     var maxFloorSel = floorFilter === "all" ? 9999 : parseInt(floorFilter, 10);
 
     for (var ei = 0; ei < manifest.elements.length; ei++) {
       var el = manifest.elements[ei];
-      if (el.role === "footing" && !showFootings) continue;
+      if (animRolesFilter && animRolesFilter.indexOf(el.role) === -1) continue;
+      if (el.role === "footing" && !showFootings && !animRolesFilter) continue;
       if (el.floor_level >= 0 && el.floor_level > maxFloorSel) continue;
       if (cutawayRoof && el.role === "slab" && el.floor_level >= maxFloorSel) continue;
       if (cutawayRoof && (el.role === "parapet" || el.role === "oht") && floorFilter === "all") continue;
@@ -271,6 +276,90 @@
       cutChk.addEventListener("change", function () {
         cutawayRoof = cutChk.checked;
         renderFrame();
+      });
+    }
+
+    // Phase 7 Render Preset switcher
+    var presetSel = document.getElementById("sel-render-preset");
+    if (presetSel) {
+      presetSel.addEventListener("change", function () {
+        var val = presetSel.value;
+        if (val === "daylight_exterior") {
+          cam.yaw = 0.72; cam.pitch = 0.38; cam.zoom = 1.05; cutawayRoof = false;
+          skyColors = ["#dbeefe", "#f7fbff"]; sunLight = [0.55, 0.78, 0.32];
+        } else if (val === "golden_hour_exterior") {
+          cam.yaw = -0.68; cam.pitch = 0.32; cam.zoom = 1.12; cutawayRoof = false;
+          skyColors = ["#fde2c4", "#fef6ec"]; sunLight = [-0.72, 0.45, 0.52];
+        } else if (val === "cutaway_interior") {
+          cam.yaw = 0.65; cam.pitch = 0.80; cam.zoom = 1.35; cutawayRoof = true;
+          skyColors = ["#e6f1fa", "#f8fafc"]; sunLight = [0.35, 0.88, 0.32];
+        } else if (val === "axonometric_bim") {
+          cam.yaw = 0.785; cam.pitch = 0.62; cam.zoom = 0.98; cutawayRoof = false;
+          skyColors = ["#e2e8f0", "#f8fafc"]; sunLight = [0.45, 0.75, 0.48];
+        }
+        renderFrame();
+      });
+    }
+
+    // Phase 7 PNG Snapshot Export
+    var snapBtn = document.getElementById("btn-capture-png");
+    if (snapBtn) {
+      snapBtn.addEventListener("click", function () {
+        if (!canvas) return;
+        var a = document.createElement("a");
+        a.download = "ai_bim_render_snapshot.png";
+        a.href = canvas.toDataURL("image/png");
+        a.click();
+      });
+    }
+
+    // Phase 7 4-Stage Construction Sequence Player
+    var STAGE_ROLES = [
+      ["plot", "footing", "plinth"],
+      ["plot", "footing", "plinth", "column", "slab", "wall_ext", "wall_int"],
+      ["plot", "footing", "plinth", "column", "slab", "wall_ext", "wall_int", "stair", "door", "window"],
+      null
+    ];
+    var animSlider = document.getElementById("rng-anim-stage");
+    var animLabel = document.getElementById("lbl-anim-stage");
+    var STAGE_TITLES = [
+      "Stage 1 (25%): Footings & Plinth Substructure",
+      "Stage 2 (65%): RCC Columns, Slabs & Masonry Walls",
+      "Stage 3 (85%): Staircases, Doors, Windows & MEP Core",
+      "Stage 4 (100%): Roof Parapet, OHT & Complete Building"
+    ];
+
+    function applyAnimStage(idx) {
+      var clamped = Math.max(0, Math.min(3, idx));
+      animRolesFilter = STAGE_ROLES[clamped];
+      if (animSlider) animSlider.value = String(clamped + 1);
+      if (animLabel) animLabel.textContent = STAGE_TITLES[clamped];
+      renderFrame();
+    }
+
+    if (animSlider) {
+      animSlider.addEventListener("input", function () {
+        applyAnimStage(parseInt(animSlider.value, 10) - 1);
+      });
+    }
+    var animBtn = document.getElementById("btn-play-animation");
+    if (animBtn) {
+      animBtn.addEventListener("click", function () {
+        if (animTimer) {
+          window.clearInterval(animTimer);
+          animTimer = null;
+          animBtn.textContent = "Play 4-Phase Build Animation →";
+          animRolesFilter = null;
+          renderFrame();
+          return;
+        }
+        var cur = 0;
+        applyAnimStage(cur);
+        animBtn.textContent = "Stop Construction Animation";
+        animTimer = window.setInterval(function () {
+          cur = (cur + 1) % 4;
+          applyAnimStage(cur);
+        }, 1600);
       });
     }
 

@@ -35,7 +35,6 @@ from app import (  # noqa: E402
     db,
 )
 from design_studio import (  # noqa: E402
-    DesignStudioPhasePendingError,
     DesignStudioValidationError,
     build_safe_stored_filename,
     list_studio_modules_status,
@@ -122,15 +121,15 @@ def test_design_studio_module_registry_and_pending_phase_guards():
             apply_rate_template_fn=lambda *a, **kw: None,
             sync_item_fn=lambda *a, **kw: None,
         )
-
-    for call in (
-        lambda: create_render_job_spec(model),
-        lambda: build_ar_viewer_manifest(1, 1),
-        lambda: build_construction_animation_timeline(model),
-        lambda: build_design_report_payload(model),
-    ):
-        with pytest.raises(DesignStudioPhasePendingError):
-            call()
+    with pytest.raises(DesignStudioValidationError):
+        create_render_job_spec(model)
+    with pytest.raises(DesignStudioValidationError):
+        build_ar_viewer_manifest(0, 1)
+    with pytest.raises(DesignStudioValidationError):
+        build_construction_animation_timeline(model)
+    model_no_floors = create_empty_building_model(project_type="Residential", building_type="G+2")
+    with pytest.raises(DesignStudioValidationError):
+        build_design_report_payload(model_no_floors)
 
 
 def test_building_model_schema_metrics_and_bridge_approval_gate():
