@@ -3,7 +3,7 @@
 import math
 from typing import Optional
 
-ALLOWED_BUILDING_TYPES = ("Residential", "Commercial", "Institutional")
+ALLOWED_BUILDING_TYPES = ("Residential", "Commercial", "Institutional", "Mixed-Use")
 ALLOWED_ITEM_TYPES = ("Measured", "Provisional", "Lump-Sum")
 ALLOWED_CATEGORIES = (
     "Site Clearance",

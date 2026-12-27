@@ -17,7 +17,7 @@ DESIGN_DISCLAIMER = (
     "verification by a licensed architect and qualified structural engineer."
 )
 
-DESIGN_CATEGORIES = ("Residential", "Commercial", "Institutional")
+DESIGN_CATEGORIES = ("Residential", "Commercial", "Institutional", "Mixed-Use")
 DESIGN_STATUSES = ("preliminary", "reviewed", "approved")
 ASSUMPTION_SOURCES = ("user_confirmed", "ai_inferred", "nbc_default")
 
@@ -102,18 +102,24 @@ def list_studio_modules_status() -> list[dict]:
         building_3d,
         building_design,
         building_model,
+        building_services,
         design_reports,
         estimation_bridge,
         floor_plan,
         rendering,
         site_analysis,
         structural_analysis,
+        units,
+        vastu_engine,
     )
 
     modules = [
+        units.MODULE_INFO,
         building_model.MODULE_INFO,
         site_analysis.MODULE_INFO,
+        vastu_engine.MODULE_INFO,
         building_design.MODULE_INFO,
+        building_services.MODULE_INFO,
         floor_plan.MODULE_INFO,
         building_3d.MODULE_INFO,
         bim_engine.MODULE_INFO,

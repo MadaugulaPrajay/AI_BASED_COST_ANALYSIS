@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+import hashlib
 from io import BytesIO
 import json
 import os
@@ -92,6 +93,35 @@ from planning_engine import (
     vision_extraction_to_plan_items,
 )
 from demo_data import create_villa_parking_pool_demo
+from design_studio import (
+    DESIGN_CATEGORIES,
+    DesignStudioValidationError,
+    build_safe_stored_filename,
+    resolve_design_storage_dir,
+    resolve_stored_file_path,
+)
+from design_studio.building_model import (
+    FloorSpec,
+    SetbackSpec,
+    SiteSpec,
+    create_empty_building_model,
+)
+from design_studio.site_analysis import (
+    ALLOWED_DIRECTIONS,
+    ALLOWED_PLOT_SHAPES,
+    ALLOWED_SITE_SLOPES,
+    MAX_SITE_PHOTOS_PER_SURVEY,
+    ROAD_CONFIGURATIONS,
+    analyze_site_photos_with_gemini,
+    calculate_site_and_setback_analysis,
+    validate_site_photo_upload,
+)
+from design_studio.units import from_meters, from_sqm, to_meters
+from design_studio.vastu_engine import (
+    VASTU_TRADITIONS,
+    default_vastu_placements,
+    evaluate_vastu,
+)
 from bbs_engine import (
     ALLOWED_BAR_SHAPES,
     ALLOWED_BBS_MEMBERS,
@@ -320,6 +350,9 @@ class ProjectResourceRate(db.Model):
     local_rate = db.Column(db.Float, nullable=False, default=0.0)
     sor_rate = db.Column(db.Float, nullable=False, default=0.0)
     sor_reference = db.Column(db.String(140), default="Demo Placeholder (Enter Local/Official SOR)")
+    rate_source_label = db.Column(db.String(140), default="Demo Placeholder (Enter Local/AP SOR)", nullable=False)
+    rate_edition_date = db.Column(db.String(30), default="", nullable=False)
+    quotation_ref = db.Column(db.String(120), default="", nullable=False)
     is_demo_rate = db.Column(db.Boolean, default=True, nullable=False)
 
     project = db.relationship(
@@ -344,6 +377,8 @@ class RateAnalysis(db.Model):
     template_name = db.Column(db.String(140), default="Custom Rate Analysis", nullable=False)
     basis_unit = db.Column(db.String(30), default="m3", nullable=False)
     rate_source = db.Column(db.String(20), default="local", nullable=False)
+    rate_source_label = db.Column(db.String(140), default="Demo / User Rate", nullable=False)
+    rate_edition_date = db.Column(db.String(30), default="", nullable=False)
     transport_pct = db.Column(db.Float, default=2.0, nullable=False)
     other_charges_pct = db.Column(db.Float, default=1.5, nullable=False)
     overhead_pct = db.Column(db.Float, default=0.0, nullable=False)
@@ -584,16 +619,35 @@ class SiteSurvey(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     project_id = db.Column(db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True)
     category = db.Column(db.String(40), default="Residential", nullable=False)
+    plot_shape = db.Column(db.String(30), default="rectangular", nullable=False)
+    display_unit = db.Column(db.String(10), default="ft", nullable=False)
     plot_length_m = db.Column(db.Float, nullable=True)
     plot_width_m = db.Column(db.Float, nullable=True)
+    custom_plot_area_m2 = db.Column(db.Float, nullable=True)
+    road_direction = db.Column(db.String(32), default="north", nullable=False)
     road_width_m = db.Column(db.Float, nullable=True)
+    secondary_road_width_m = db.Column(db.Float, nullable=True)
     north_direction = db.Column(db.String(32), default="Unknown", nullable=False)
     proposed_floors = db.Column(db.Integer, default=3, nullable=False)
     intended_use = db.Column(db.String(160), default="", nullable=False)
     soil_type = db.Column(db.String(120), default="", nullable=False)
+    soil_bearing_kpa = db.Column(db.Float, nullable=True)
+    site_slope = db.Column(db.String(60), default="flat", nullable=False)
+    groundwater_depth_m = db.Column(db.Float, nullable=True)
+    seepage_observed = db.Column(db.Boolean, default=False, nullable=False)
+    seepage_notes = db.Column(db.String(250), default="", nullable=False)
+    existing_utilities = db.Column(db.String(250), default="", nullable=False)
+    jurisdiction_authority = db.Column(db.String(120), default="", nullable=False)
     setback_front_m = db.Column(db.Float, nullable=True)
     setback_rear_m = db.Column(db.Float, nullable=True)
     setback_side_m = db.Column(db.Float, nullable=True)
+    setback_left_m = db.Column(db.Float, nullable=True)
+    setback_right_m = db.Column(db.Float, nullable=True)
+    max_ground_coverage_pct = db.Column(db.Float, default=60.0, nullable=False)
+    max_far = db.Column(db.Float, default=2.0, nullable=False)
+    proposed_ground_footprint_m2 = db.Column(db.Float, nullable=True)
+    program_json = db.Column(db.Text, default="{}", nullable=False)
+    site_metrics_json = db.Column(db.Text, default="{}", nullable=False)
     image_paths_json = db.Column(db.Text, default="[]", nullable=False)
     ai_observations_json = db.Column(db.Text, default="{}", nullable=False)
     unknowns_json = db.Column(db.Text, default="[]", nullable=False)
@@ -766,6 +820,54 @@ class VisualizationJob(db.Model):
         "Project",
         backref=db.backref(
             "visualization_jobs", lazy=True, cascade="all, delete-orphan", order_by="VisualizationJob.id.desc()"
+        ),
+    )
+
+
+class VastuAssessment(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True)
+    site_survey_id = db.Column(db.Integer, db.ForeignKey("site_survey.id", ondelete="SET NULL"), nullable=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="SET NULL"), nullable=True
+    )
+    tradition = db.Column(db.String(40), default="classical_indian", nullable=False)
+    zone_resolution = db.Column(db.Integer, default=16, nullable=False)
+    road_direction = db.Column(db.String(32), default="north", nullable=False)
+    entrance_direction = db.Column(db.String(32), default="north", nullable=False)
+    mandala_findings_json = db.Column(db.Text, default="{}", nullable=False)
+    conflicts_json = db.Column(db.Text, default="[]", nullable=False)
+    user_notes = db.Column(db.String(300), default="", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref("vastu_assessments", lazy=True, cascade="all, delete-orphan", order_by="VastuAssessment.id.desc()"),
+    )
+
+
+class BuildingServicesPlan(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project_id = db.Column(db.Integer, db.ForeignKey("project.id", ondelete="CASCADE"), nullable=False, index=True)
+    model_version_id = db.Column(
+        db.Integer, db.ForeignKey("building_model_version.id", ondelete="SET NULL"), nullable=True
+    )
+    occupancy_count = db.Column(db.Integer, default=15, nullable=False)
+    lpcd_rate = db.Column(db.Float, default=135.0, nullable=False)
+    water_json = db.Column(db.Text, default="{}", nullable=False)
+    electrical_json = db.Column(db.Text, default="{}", nullable=False)
+    sewage_json = db.Column(db.Text, default="{}", nullable=False)
+    stormwater_json = db.Column(db.Text, default="{}", nullable=False)
+    assumptions_json = db.Column(db.Text, default="[]", nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+
+    project = db.relationship(
+        "Project",
+        backref=db.backref(
+            "building_services_plans",
+            lazy=True,
+            cascade="all, delete-orphan",
+            order_by="BuildingServicesPlan.id.desc()",
         ),
     )
 
@@ -976,7 +1078,18 @@ def apply_rate_template_to_item(
     return ra
 
 
-ALLOWED_MIGRATION_TABLES = {"user", "project", "estimate_item", "measurement_row", "ai_interaction_log"}
+ALLOWED_MIGRATION_TABLES = {
+    "user",
+    "project",
+    "estimate_item",
+    "measurement_row",
+    "ai_interaction_log",
+    "project_resource_rate",
+    "rate_analysis",
+    "site_survey",
+    "vastu_assessment",
+    "building_services_plan",
+}
 
 
 def _safe_excel_row(row_values) -> list:
@@ -1158,6 +1271,48 @@ def ensure_schema() -> None:
             "measurement_row",
             {
                 "created_at": "ALTER TABLE measurement_row ADD COLUMN created_at DATETIME",
+            },
+        )
+        _migrate_table_columns(
+            conn,
+            "project_resource_rate",
+            {
+                "rate_source_label": "ALTER TABLE project_resource_rate ADD COLUMN rate_source_label VARCHAR(140) NOT NULL DEFAULT 'Demo Placeholder (Enter Local/AP SOR)'",
+                "rate_edition_date": "ALTER TABLE project_resource_rate ADD COLUMN rate_edition_date VARCHAR(30) NOT NULL DEFAULT ''",
+                "quotation_ref": "ALTER TABLE project_resource_rate ADD COLUMN quotation_ref VARCHAR(120) NOT NULL DEFAULT ''",
+            },
+        )
+        _migrate_table_columns(
+            conn,
+            "rate_analysis",
+            {
+                "rate_source_label": "ALTER TABLE rate_analysis ADD COLUMN rate_source_label VARCHAR(140) NOT NULL DEFAULT 'Demo / User Rate'",
+                "rate_edition_date": "ALTER TABLE rate_analysis ADD COLUMN rate_edition_date VARCHAR(30) NOT NULL DEFAULT ''",
+            },
+        )
+        _migrate_table_columns(
+            conn,
+            "site_survey",
+            {
+                "plot_shape": "ALTER TABLE site_survey ADD COLUMN plot_shape VARCHAR(30) NOT NULL DEFAULT 'rectangular'",
+                "display_unit": "ALTER TABLE site_survey ADD COLUMN display_unit VARCHAR(10) NOT NULL DEFAULT 'ft'",
+                "custom_plot_area_m2": "ALTER TABLE site_survey ADD COLUMN custom_plot_area_m2 FLOAT",
+                "road_direction": "ALTER TABLE site_survey ADD COLUMN road_direction VARCHAR(32) NOT NULL DEFAULT 'north'",
+                "secondary_road_width_m": "ALTER TABLE site_survey ADD COLUMN secondary_road_width_m FLOAT",
+                "soil_bearing_kpa": "ALTER TABLE site_survey ADD COLUMN soil_bearing_kpa FLOAT",
+                "site_slope": "ALTER TABLE site_survey ADD COLUMN site_slope VARCHAR(60) NOT NULL DEFAULT 'flat'",
+                "groundwater_depth_m": "ALTER TABLE site_survey ADD COLUMN groundwater_depth_m FLOAT",
+                "seepage_observed": "ALTER TABLE site_survey ADD COLUMN seepage_observed BOOLEAN NOT NULL DEFAULT 0",
+                "seepage_notes": "ALTER TABLE site_survey ADD COLUMN seepage_notes VARCHAR(250) NOT NULL DEFAULT ''",
+                "existing_utilities": "ALTER TABLE site_survey ADD COLUMN existing_utilities VARCHAR(250) NOT NULL DEFAULT ''",
+                "jurisdiction_authority": "ALTER TABLE site_survey ADD COLUMN jurisdiction_authority VARCHAR(120) NOT NULL DEFAULT ''",
+                "setback_left_m": "ALTER TABLE site_survey ADD COLUMN setback_left_m FLOAT",
+                "setback_right_m": "ALTER TABLE site_survey ADD COLUMN setback_right_m FLOAT",
+                "max_ground_coverage_pct": "ALTER TABLE site_survey ADD COLUMN max_ground_coverage_pct FLOAT NOT NULL DEFAULT 60.0",
+                "max_far": "ALTER TABLE site_survey ADD COLUMN max_far FLOAT NOT NULL DEFAULT 2.0",
+                "proposed_ground_footprint_m2": "ALTER TABLE site_survey ADD COLUMN proposed_ground_footprint_m2 FLOAT",
+                "program_json": "ALTER TABLE site_survey ADD COLUMN program_json TEXT NOT NULL DEFAULT '{}'",
+                "site_metrics_json": "ALTER TABLE site_survey ADD COLUMN site_metrics_json TEXT NOT NULL DEFAULT '{}'",
             },
         )
 
@@ -5247,6 +5402,506 @@ def create_app(test_config: dict | None = None) -> Flask:
         db.session.commit()
         flash("Assistant chat history cleared from view.", "success")
         return redirect(url_for("ai_assistant", project_id=project.id))
+
+    @application.route("/projects/<int:project_id>/site-analysis", methods=["GET", "POST"])
+    @login_required
+    def project_site_analysis(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        cfg, factory, today_key, usage_today = _get_gemini_runtime()
+
+        latest_survey = SiteSurvey.query.filter_by(project_id=project.id).order_by(SiteSurvey.id.desc()).first()
+        latest_vastu = VastuAssessment.query.filter_by(project_id=project.id).order_by(VastuAssessment.id.desc()).first()
+
+        def _default_form_vals() -> dict:
+            if latest_survey and latest_survey.plot_length_m and latest_survey.plot_width_m:
+                u = latest_survey.display_unit if latest_survey.display_unit in ("ft", "m") else "ft"
+                prog = json.loads(latest_survey.program_json or "{}")
+                def_vastu = default_vastu_placements(latest_survey.road_direction or "north")
+                v_map = dict(def_vastu)
+                if latest_vastu:
+                    try:
+                        parsed_v = json.loads(latest_vastu.mandala_findings_json or "{}")
+                        for f in parsed_v.get("findings") or []:
+                            if f.get("element_key"):
+                                v_map[f["element_key"]] = f.get("zone") or v_map.get(f["element_key"], "north")
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                return {
+                    "display_unit": u,
+                    "category": latest_survey.category or project.building_type,
+                    "plot_length": f"{from_meters(latest_survey.plot_length_m, u):.2f}".rstrip("0").rstrip("."),
+                    "plot_width": f"{from_meters(latest_survey.plot_width_m, u):.2f}".rstrip("0").rstrip("."),
+                    "plot_shape": latest_survey.plot_shape or "rectangular",
+                    "custom_plot_area": (
+                        f"{from_sqm(latest_survey.custom_plot_area_m2, 'sqft' if u == 'ft' else 'm2'):.2f}"
+                        if latest_survey.custom_plot_area_m2
+                        else ""
+                    ),
+                    "road_direction": latest_survey.road_direction or "north",
+                    "road_width": (
+                        f"{from_meters(latest_survey.road_width_m, u):.1f}" if latest_survey.road_width_m else "30"
+                    ),
+                    "secondary_road_width": (
+                        f"{from_meters(latest_survey.secondary_road_width_m, u):.1f}"
+                        if latest_survey.secondary_road_width_m
+                        else ""
+                    ),
+                    "north_direction": latest_survey.north_direction or "North",
+                    "proposed_floors": str(latest_survey.proposed_floors or project.floors),
+                    "intended_use": latest_survey.intended_use or f"{project.building_type} building",
+                    "jurisdiction_authority": latest_survey.jurisdiction_authority or "",
+                    "front_setback": f"{from_meters(latest_survey.setback_front_m or 1.5, u, allow_zero=True):.2f}",
+                    "rear_setback": f"{from_meters(latest_survey.setback_rear_m or 1.5, u, allow_zero=True):.2f}",
+                    "left_setback": f"{from_meters(latest_survey.setback_left_m or 1.2, u, allow_zero=True):.2f}",
+                    "right_setback": f"{from_meters(latest_survey.setback_right_m or 1.2, u, allow_zero=True):.2f}",
+                    "max_ground_coverage_pct": str(latest_survey.max_ground_coverage_pct or 60.0),
+                    "max_far": str(latest_survey.max_far or 2.0),
+                    "proposed_ground_footprint": (
+                        f"{from_sqm(latest_survey.proposed_ground_footprint_m2, 'sqft' if u == 'ft' else 'm2'):.2f}"
+                        if latest_survey.proposed_ground_footprint_m2
+                        else ""
+                    ),
+                    "site_slope": latest_survey.site_slope or "flat",
+                    "soil_type": latest_survey.soil_type or "",
+                    "soil_bearing_kpa": str(latest_survey.soil_bearing_kpa) if latest_survey.soil_bearing_kpa else "",
+                    "groundwater_depth_m": (
+                        str(latest_survey.groundwater_depth_m) if latest_survey.groundwater_depth_m is not None else ""
+                    ),
+                    "seepage_observed": bool(latest_survey.seepage_observed),
+                    "seepage_notes": latest_survey.seepage_notes or "",
+                    "existing_utilities": latest_survey.existing_utilities or "",
+                    "bedrooms_per_floor": str(prog.get("bedrooms_per_floor", 3)),
+                    "bathrooms_per_floor": str(prog.get("bathrooms_per_floor", 2)),
+                    "kitchen_per_floor": str(prog.get("kitchen_per_floor", 1)),
+                    "living_dining": str(prog.get("living_dining", 1)),
+                    "pooja_room": str(prog.get("pooja_room", 1)),
+                    "parking_spaces": str(prog.get("parking_spaces", 2)),
+                    "balcony": str(prog.get("balcony", 2)),
+                    "staircase": str(prog.get("staircase", 1)),
+                    "lift_required": str(prog.get("lift_required", "0")),
+                    "utility_room": str(prog.get("utility_room", 1)),
+                    "terrace": str(prog.get("terrace", "1")),
+                    "tradition": latest_vastu.tradition if latest_vastu else "classical_indian",
+                    "zone_resolution": str(latest_vastu.zone_resolution if latest_vastu else 16),
+                    "entrance_zone": v_map.get("entrance", "north"),
+                    "kitchen_zone": v_map.get("kitchen", "southeast"),
+                    "master_bedroom_zone": v_map.get("master_bedroom", "southwest"),
+                    "bedrooms_zone": v_map.get("bedrooms", "northwest"),
+                    "pooja_zone": v_map.get("pooja", "northeast"),
+                    "toilets_zone": v_map.get("toilets", "northwest"),
+                    "staircase_zone": v_map.get("staircase", "south"),
+                    "ugt_zone": v_map.get("ugt", "northeast"),
+                    "oht_zone": v_map.get("oht", "southwest"),
+                    "septic_zone": v_map.get("septic_tank", "northwest"),
+                    "user_notes": latest_vastu.user_notes if latest_vastu else "",
+                }
+            def_v = default_vastu_placements("north")
+            return {
+                "display_unit": "ft",
+                "category": project.building_type if project.building_type in DESIGN_CATEGORIES else "Residential",
+                "plot_length": "60",
+                "plot_width": "40",
+                "plot_shape": "rectangular",
+                "custom_plot_area": "",
+                "road_direction": "north",
+                "road_width": "30",
+                "secondary_road_width": "",
+                "north_direction": "North",
+                "proposed_floors": str(project.floors or 3),
+                "intended_use": f"{project.building_type} building",
+                "jurisdiction_authority": project.location or "",
+                "front_setback": "5",
+                "rear_setback": "5",
+                "left_setback": "4",
+                "right_setback": "4",
+                "max_ground_coverage_pct": "60",
+                "max_far": "2.0",
+                "proposed_ground_footprint": "1200",
+                "site_slope": "flat",
+                "soil_type": "",
+                "soil_bearing_kpa": "",
+                "groundwater_depth_m": "",
+                "seepage_observed": False,
+                "seepage_notes": "",
+                "existing_utilities": "Municipal water & grid connection",
+                "bedrooms_per_floor": "3",
+                "bathrooms_per_floor": "2",
+                "kitchen_per_floor": "1",
+                "living_dining": "1",
+                "pooja_room": "1",
+                "parking_spaces": "2",
+                "balcony": "2",
+                "staircase": "1",
+                "lift_required": "0",
+                "utility_room": "1",
+                "terrace": "1",
+                "tradition": "classical_indian",
+                "zone_resolution": "16",
+                "entrance_zone": def_v["entrance"],
+                "kitchen_zone": def_v["kitchen"],
+                "master_bedroom_zone": def_v["master_bedroom"],
+                "bedrooms_zone": def_v["bedrooms"],
+                "pooja_zone": def_v["pooja"],
+                "toilets_zone": def_v["toilets"],
+                "staircase_zone": def_v["staircase"],
+                "ugt_zone": def_v["ugt"],
+                "oht_zone": def_v["oht"],
+                "septic_zone": def_v["septic_tank"],
+                "user_notes": "",
+            }
+
+        form_vals = _default_form_vals()
+
+        if request.method == "POST":
+            form_vals.update({k: request.form.get(k, v) for k, v in form_vals.items() if k != "seepage_observed"})
+            form_vals["seepage_observed"] = request.form.get("seepage_observed") == "1"
+
+            try:
+                cat = (request.form.get("category") or "Residential").strip()
+                if cat not in DESIGN_CATEGORIES:
+                    raise DesignStudioValidationError(f"Building category must be one of: {', '.join(DESIGN_CATEGORIES)}.")
+
+                unit = (request.form.get("display_unit") or "ft").strip().lower()
+                plot_len = safe_float(request.form.get("plot_length"), "Plot length", min_value=0.1, max_value=5000.0)
+                plot_wid = safe_float(request.form.get("plot_width"), "Plot width", min_value=0.1, max_value=5000.0)
+                plot_shape = (request.form.get("plot_shape") or "rectangular").strip().lower()
+                custom_area = optional_float(request.form.get("custom_plot_area"), "Surveyed plot area", min_value=0.1)
+                road_dir = (request.form.get("road_direction") or "north").strip()
+                road_w = safe_float(request.form.get("road_width"), "Primary road width", min_value=1.0, max_value=500.0)
+                sec_road_w = optional_float(request.form.get("secondary_road_width"), "Secondary road width", min_value=1.0, max_value=500.0)
+                north_dir = (request.form.get("north_direction") or "Unknown").strip()
+                if north_dir not in ALLOWED_DIRECTIONS:
+                    raise DesignStudioValidationError("Invalid survey North direction.")
+                prop_floors = safe_int(request.form.get("proposed_floors"), "Proposed floors", min_value=1, max_value=100)
+                front_sb = safe_float(request.form.get("front_setback") or "0", "Front setback", min_value=0.0, max_value=300.0)
+                rear_sb = safe_float(request.form.get("rear_setback") or "0", "Rear setback", min_value=0.0, max_value=300.0)
+                left_sb = safe_float(request.form.get("left_setback") or "0", "Left setback", min_value=0.0, max_value=300.0)
+                right_sb = safe_float(request.form.get("right_setback") or "0", "Right setback", min_value=0.0, max_value=300.0)
+                max_cov = safe_float(request.form.get("max_ground_coverage_pct") or "60", "Max coverage (%)", min_value=5.0, max_value=100.0)
+                max_far = safe_float(request.form.get("max_far") or "2.0", "Permissible FAR", min_value=0.1, max_value=20.0)
+                prop_fp = optional_float(request.form.get("proposed_ground_footprint"), "Proposed ground plinth", min_value=1.0)
+                soil_sbc = optional_float(request.form.get("soil_bearing_kpa"), "Soil bearing capacity (kPa)", min_value=10.0, max_value=5000.0)
+                gw_depth = optional_float(request.form.get("groundwater_depth_m"), "Groundwater depth (m)", min_value=0.0, max_value=200.0)
+                seepage_obs = request.form.get("seepage_observed") == "1"
+                site_slope = (request.form.get("site_slope") or "flat").strip()
+                if site_slope not in ALLOWED_SITE_SLOPES:
+                    site_slope = "flat"
+
+                site_res = calculate_site_and_setback_analysis(
+                    length=plot_len,
+                    width=plot_wid,
+                    unit=unit,
+                    road_direction=road_dir,
+                    road_width=road_w,
+                    secondary_road_width=sec_road_w,
+                    plot_shape=plot_shape,
+                    custom_area=custom_area,
+                    front_setback=front_sb,
+                    rear_setback=rear_sb,
+                    left_setback=left_sb,
+                    right_setback=right_sb,
+                    setback_unit=unit,
+                    proposed_floors=prop_floors,
+                    max_ground_coverage_pct=max_cov,
+                    max_far=max_far,
+                    proposed_ground_footprint=prop_fp,
+                    soil_bearing_kpa=soil_sbc,
+                    groundwater_depth_m=gw_depth,
+                    seepage_observed=seepage_obs,
+                    site_slope=site_slope,
+                    jurisdiction_authority=(request.form.get("jurisdiction_authority") or "").strip()[:120],
+                )
+
+                tradition = (request.form.get("tradition") or "classical_indian").strip()
+                zone_res = safe_int(request.form.get("zone_resolution") or "16", "Zone resolution", min_value=8, max_value=32)
+                placements = {
+                    "entrance": (request.form.get("entrance_zone") or "north").strip(),
+                    "kitchen": (request.form.get("kitchen_zone") or "southeast").strip(),
+                    "master_bedroom": (request.form.get("master_bedroom_zone") or "southwest").strip(),
+                    "bedrooms": (request.form.get("bedrooms_zone") or "northwest").strip(),
+                    "pooja": (request.form.get("pooja_zone") or "northeast").strip(),
+                    "toilets": (request.form.get("toilets_zone") or "northwest").strip(),
+                    "staircase": (request.form.get("staircase_zone") or "south").strip(),
+                    "ugt": (request.form.get("ugt_zone") or "northeast").strip(),
+                    "oht": (request.form.get("oht_zone") or "southwest").strip(),
+                    "septic_tank": (request.form.get("septic_zone") or "northwest").strip(),
+                }
+                vastu_res = evaluate_vastu(
+                    road_direction=road_dir,
+                    tradition=tradition,
+                    zone_resolution=zone_res,
+                    placements=placements,
+                    corner_plot=site_res["plot"]["is_corner_plot"],
+                    setbacks_m=site_res["setbacks_m"],
+                    groundwater_depth_m=gw_depth,
+                    seepage_observed=seepage_obs,
+                )
+
+                program_data = {
+                    "bedrooms_per_floor": safe_int(request.form.get("bedrooms_per_floor") or "0", "Bedrooms/floor", min_value=0, max_value=50),
+                    "bathrooms_per_floor": safe_int(request.form.get("bathrooms_per_floor") or "0", "Bathrooms/floor", min_value=0, max_value=50),
+                    "kitchen_per_floor": safe_int(request.form.get("kitchen_per_floor") or "0", "Kitchens/floor", min_value=0, max_value=20),
+                    "living_dining": safe_int(request.form.get("living_dining") or "0", "Living/dining", min_value=0, max_value=20),
+                    "pooja_room": safe_int(request.form.get("pooja_room") or "0", "Pooja room", min_value=0, max_value=10),
+                    "parking_spaces": safe_int(request.form.get("parking_spaces") or "0", "Parking bays", min_value=0, max_value=200),
+                    "balcony": safe_int(request.form.get("balcony") or "0", "Balconies", min_value=0, max_value=20),
+                    "staircase": safe_int(request.form.get("staircase") or "1", "Staircases", min_value=1, max_value=10),
+                    "lift_required": "1" if request.form.get("lift_required") == "1" else "0",
+                    "utility_room": safe_int(request.form.get("utility_room") or "0", "Utility rooms", min_value=0, max_value=20),
+                    "terrace": "1" if request.form.get("terrace") == "1" else "0",
+                }
+
+                # Optional empty-site photographs
+                uploaded_files = [f for f in request.files.getlist("site_photos") if f and f.filename]
+                if len(uploaded_files) > MAX_SITE_PHOTOS_PER_SURVEY:
+                    raise DesignStudioValidationError(
+                        f"Upload at most {MAX_SITE_PHOTOS_PER_SURVEY} site photographs per analysis."
+                    )
+
+                photo_blobs: list[tuple[bytes, str, str]] = []
+                saved_photo_refs: list[dict] = []
+                storage_dir = resolve_design_storage_dir(application.config["UPLOAD_DIR"], project.id)
+                for uf in uploaded_files:
+                    ext, mime_type = validate_site_photo_upload(uf)
+                    raw_bytes = uf.read()
+                    safe_fn = build_safe_stored_filename(uf.filename, ext)
+                    target = storage_dir / safe_fn
+                    target.write_bytes(raw_bytes)
+                    rel_path = f"project_{project.id}/{safe_fn}"
+                    digest = hashlib.sha256(raw_bytes).hexdigest()
+                    saved_photo_refs.append(
+                        {"stored_path": rel_path, "mime_type": mime_type, "byte_size": len(raw_bytes), "sha256": digest, "filename": safe_fn}
+                    )
+                    photo_blobs.append((raw_bytes, mime_type, safe_fn))
+
+                ai_obs_payload: dict = {}
+                if photo_blobs and request.form.get("run_photo_ai") == "1":
+                    summary_txt = f"{cat} plot {plot_len}x{plot_wid} {unit}, {site_res['plot']['road_label']}, {prop_floors} floor(s)."
+                    ai_res = analyze_site_photos_with_gemini(
+                        photo_blobs,
+                        survey_summary=summary_txt,
+                        usage_count_today=usage_today,
+                        config=cfg,
+                        client_factory=factory,
+                    )
+                    if ai_res.get("ok"):
+                        ai_obs_payload = ai_res["observations"]
+                        db.session.add(
+                            AIInteractionLog(
+                                project_id=project.id,
+                                user_id=g.current_user.id,
+                                mode="site_vision",
+                                user_prompt=summary_txt[:400],
+                                assistant_response=json.dumps(ai_obs_payload),
+                                model_used=ai_res["model"],
+                                tools_used="[]",
+                                date_key=today_key,
+                                visible_in_chat=False,
+                            )
+                        )
+                    else:
+                        flash(
+                            f"Deterministic site & Vastu analysis saved cleanly, but Gemini site photo inspection reported: {ai_res.get('message')}",
+                            "error",
+                        )
+
+                p_res = site_res["plot"]
+                sb_m = site_res["setbacks_m"]
+                env = site_res["envelope"]
+
+                survey = SiteSurvey(
+                    project_id=project.id,
+                    category=cat,
+                    plot_shape=p_res["plot"]["plot_shape"],
+                    display_unit=unit,
+                    plot_length_m=p_res["length_m"],
+                    plot_width_m=p_res["width_m"],
+                    custom_plot_area_m2=p_res["area_sqm"] if p_res["plot"]["plot_shape"] == "irregular" else None,
+                    road_direction=p_res["road_direction"],
+                    road_width_m=round(to_meters(road_w, unit, "Primary road width"), 3),
+                    secondary_road_width_m=(
+                        round(to_meters(sec_road_w, unit, "Secondary road width"), 3) if sec_road_w else None
+                    ),
+                    north_direction=north_dir,
+                    proposed_floors=prop_floors,
+                    intended_use=(request.form.get("intended_use") or "").strip()[:160],
+                    soil_type=(request.form.get("soil_type") or "").strip()[:120],
+                    soil_bearing_kpa=soil_sbc,
+                    site_slope=site_slope,
+                    groundwater_depth_m=gw_depth,
+                    seepage_observed=seepage_obs,
+                    seepage_notes=(request.form.get("seepage_notes") or "").strip()[:250],
+                    existing_utilities=(request.form.get("existing_utilities") or "").strip()[:250],
+                    jurisdiction_authority=(request.form.get("jurisdiction_authority") or "").strip()[:120],
+                    setback_front_m=sb_m["front"],
+                    setback_rear_m=sb_m["rear"],
+                    setback_side_m=sb_m["left"],
+                    setback_left_m=sb_m["left"],
+                    setback_right_m=sb_m["right"],
+                    max_ground_coverage_pct=max_cov,
+                    max_far=max_far,
+                    proposed_ground_footprint_m2=env["proposed_ground_plinth_m2"],
+                    program_json=json.dumps(program_data),
+                    site_metrics_json=json.dumps(site_res),
+                    image_paths_json=json.dumps(saved_photo_refs),
+                    ai_observations_json=json.dumps(ai_obs_payload),
+                    unknowns_json=json.dumps(site_res["warnings"]),
+                    status="confirmed",
+                )
+                db.session.add(survey)
+                db.session.flush()
+
+                next_ver = (
+                    db.session.query(db.func.coalesce(db.func.max(BuildingModelVersion.version_num), 0))
+                    .filter_by(project_id=project.id)
+                    .scalar()
+                    + 1
+                )
+                bm = create_empty_building_model(
+                    project_type=cat,
+                    building_type=f"G+{prop_floors - 1}" if prop_floors > 1 else "Ground",
+                    plot_width_m=p_res["width_m"],
+                    plot_length_m=p_res["length_m"],
+                    road_width_m=survey.road_width_m,
+                    orientation=north_dir,
+                )
+                bm.site = SiteSpec(
+                    plot_width_m=p_res["width_m"],
+                    plot_length_m=p_res["length_m"],
+                    plot_shape=p_res["plot"]["plot_shape"],
+                    custom_plot_area_m2=survey.custom_plot_area_m2,
+                    road_direction=p_res["road_direction"],
+                    secondary_road_direction=ROAD_CONFIGURATIONS[p_res["road_direction"]].get("secondary_road"),
+                    road_width_m=survey.road_width_m,
+                    secondary_road_width_m=survey.secondary_road_width_m,
+                    display_unit=unit,
+                    orientation=north_dir,
+                    site_slope=site_slope,
+                    soil_bearing_kpa=soil_sbc,
+                    groundwater_depth_m=gw_depth,
+                    seepage_observed=seepage_obs,
+                    seepage_notes=survey.seepage_notes,
+                    jurisdiction_authority=survey.jurisdiction_authority,
+                    existing_utilities=survey.existing_utilities,
+                    setbacks=SetbackSpec(
+                        front_m=sb_m["front"],
+                        rear_m=sb_m["rear"],
+                        left_m=sb_m["left"],
+                        right_m=sb_m["right"],
+                    ),
+                )
+                bm.floors = [
+                    FloorSpec(
+                        level_index=idx,
+                        name="Ground Floor" if idx == 0 else f"Floor {idx}",
+                        elevation_m=round(idx * 3.0, 2),
+                    )
+                    for idx in range(prop_floors)
+                ]
+                bm.program = program_data
+                bm.vastu = {
+                    "tradition": vastu_res["tradition"],
+                    "zone_resolution": vastu_res["zone_resolution"],
+                    "summary": vastu_res["summary"],
+                }
+
+                model_ver = BuildingModelVersion(
+                    project_id=project.id,
+                    site_survey_id=survey.id,
+                    created_by_user_id=g.current_user.id,
+                    version_num=next_ver,
+                    design_status="preliminary",
+                    model_json=bm.model_dump_json(),
+                    nbc_far_check_json=json.dumps(env),
+                )
+                db.session.add(model_ver)
+                db.session.flush()
+
+                for pref in saved_photo_refs:
+                    db.session.add(
+                        DesignFile(
+                            project_id=project.id,
+                            model_version_id=model_ver.id,
+                            file_kind="site_photo",
+                            stored_path=pref["stored_path"],
+                            sha256=pref["sha256"],
+                            byte_size=pref["byte_size"],
+                        )
+                    )
+
+                db.session.add(
+                    VastuAssessment(
+                        project_id=project.id,
+                        site_survey_id=survey.id,
+                        model_version_id=model_ver.id,
+                        tradition=tradition,
+                        zone_resolution=zone_res,
+                        road_direction=p_res["road_direction"],
+                        entrance_direction=vastu_res["findings"][0]["zone"] if vastu_res["findings"] else "north",
+                        mandala_findings_json=json.dumps(vastu_res),
+                        conflicts_json=json.dumps(vastu_res["conflicts"]),
+                        user_notes=(request.form.get("user_notes") or "").strip()[:300],
+                    )
+                )
+                db.session.commit()
+                flash(
+                    f"Saved Site & Vastu Analysis ({p_res['area_sqft']:,.1f} sq.ft / {p_res['area_sqm']:.2f} m² plot; "
+                    f"{vastu_res['summary']['aligned']}/{vastu_res['summary']['total_checked']} Vastu aligned).",
+                    "success",
+                )
+                return redirect(url_for("project_site_analysis", project_id=project.id))
+            except ValueError as exc:
+                db.session.rollback()
+                flash(f"Site & Vastu validation error: {exc}", "error")
+
+        analysis_ctx = None
+        ai_obs_ctx = None
+        if latest_survey and latest_survey.site_metrics_json and latest_survey.site_metrics_json != "{}" and latest_vastu:
+            try:
+                analysis_ctx = {
+                    "site": json.loads(latest_survey.site_metrics_json),
+                    "vastu": json.loads(latest_vastu.mandala_findings_json or "{}"),
+                }
+            except (json.JSONDecodeError, TypeError):
+                analysis_ctx = None
+        if latest_survey and latest_survey.ai_observations_json and latest_survey.ai_observations_json != "{}":
+            try:
+                ai_obs_ctx = json.loads(latest_survey.ai_observations_json)
+            except (json.JSONDecodeError, TypeError):
+                ai_obs_ctx = None
+
+        site_photos = DesignFile.query.filter_by(project_id=project.id, file_kind="site_photo").order_by(DesignFile.id.desc()).all()
+
+        return render_template(
+            "studio/site_analysis.html",
+            project=project,
+            form_vals=form_vals,
+            analysis=analysis_ctx,
+            ai_obs=ai_obs_ctx,
+            site_photos=site_photos,
+            design_categories=DESIGN_CATEGORIES,
+            road_configs=ROAD_CONFIGURATIONS,
+            allowed_directions=ALLOWED_DIRECTIONS,
+            slope_types=ALLOWED_SITE_SLOPES,
+            vastu_traditions=VASTU_TRADITIONS,
+            max_photos=MAX_SITE_PHOTOS_PER_SURVEY,
+            ai_configured=cfg.is_configured,
+        )
+
+    @application.route("/projects/<int:project_id>/site-files/<int:file_id>")
+    @login_required
+    def project_site_file(project_id, file_id):
+        project = _get_authorized_project_or_404(project_id)
+        dfile = DesignFile.query.filter_by(id=file_id, project_id=project.id).first_or_404()
+        try:
+            resolved = resolve_stored_file_path(application.config["UPLOAD_DIR"], dfile.stored_path)
+        except DesignStudioValidationError:
+            abort(404)
+        if not resolved.is_file():
+            abort(404)
+        resp = send_file(resolved, conditional=False)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
 
     @application.cli.command("reset-password")
     @click.argument("username")

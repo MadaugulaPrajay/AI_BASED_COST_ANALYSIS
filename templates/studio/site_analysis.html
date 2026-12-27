@@ -1,0 +1,401 @@
+{% extends "base.html" %}
+{% block title %}AI BIM VISION · Site, Plot & Vastu Studio · {{ project.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ url_for('project_detail', project_id=project.id) }}">← Back to project BOQ</a>
+<div class="project-title">
+  <div>
+    <p class="eyebrow">AI BIM VISION · PHASE 1 &amp; 2 SITE, PLOT &amp; VASTU STUDIO</p>
+    <h1>{{ project.name }} — Site &amp; Vastu Analysis</h1>
+    <p class="muted">
+      Deterministic Python site measurements, local setback &amp; FAR checks, all 8 road/corner configurations,
+      and Classical / Telugu Indian Vastu evaluation.
+    </p>
+  </div>
+  <div class="actions">
+    <button type="button" class="button primary" id="btn-load-g2-sample">Fill 60×40 ft G+2 Test Case</button>
+    <button type="button" class="button" id="btn-vastu-defaults">Auto-Align Vastu Zones</button>
+  </div>
+</div>
+
+<div class="ai-warning" style="margin-bottom:16px">
+  <strong>Engineering &amp; Regulatory Principle:</strong> Plot areas, setbacks, coverage, and FAR are calculated deterministically by Python from your survey inputs and remain subject to local municipal/NBC approval. Traditional Vastu guidance is strictly advisory and separated from mandatory structural, plumbing, and building bylaw requirements.
+</div>
+
+<form method="post" enctype="multipart/form-data" class="stack">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+  <section class="panel">
+    <div class="section-head" style="margin-top:0">
+      <div>
+        <h2>1. Site &amp; Plot Measurements (Survey Inputs)</h2>
+        <p class="muted small">Supports Imperial (ft / sq.ft) and Metric (m / m²), all 4 principal roads &amp; all 4 corner plots.</p>
+      </div>
+    </div>
+    <div class="form-grid">
+      <label>Measurement Unit
+        <select name="display_unit">
+          <option value="ft" {% if form_vals.display_unit == 'ft' %}selected{% endif %}>Feet (ft / sq.ft)</option>
+          <option value="m" {% if form_vals.display_unit == 'm' %}selected{% endif %}>Meters (m / m²)</option>
+        </select>
+      </label>
+      <label>Building Category
+        <select name="category">
+          {% for cat in design_categories %}
+          <option value="{{ cat }}" {% if form_vals.category == cat %}selected{% endif %}>{{ cat }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Plot Length
+        <input type="number" name="plot_length" step="0.01" min="0.1" value="{{ form_vals.plot_length }}" required>
+      </label>
+      <label>Plot Width
+        <input type="number" name="plot_width" step="0.01" min="0.1" value="{{ form_vals.plot_width }}" required>
+      </label>
+      <label>Plot Shape
+        <select name="plot_shape" id="plot-shape-select">
+          <option value="rectangular" {% if form_vals.plot_shape == 'rectangular' %}selected{% endif %}>Rectangular</option>
+          <option value="square" {% if form_vals.plot_shape == 'square' %}selected{% endif %}>Square</option>
+          <option value="irregular" {% if form_vals.plot_shape == 'irregular' %}selected{% endif %}>Irregular (Surveyed Area Required)</option>
+        </select>
+      </label>
+      <label id="custom-area-wrap" class="is-hidden">Confirmed Surveyed Area (if irregular)
+        <input type="number" name="custom_plot_area" step="0.01" min="0.1" value="{{ form_vals.custom_plot_area }}" placeholder="Surveyed area">
+      </label>
+      <label>Road-Facing Configuration
+        <select name="road_direction" id="road-direction-select">
+          {% for key, meta in road_configs.items() %}
+          <option value="{{ key }}" {% if form_vals.road_direction == key %}selected{% endif %}>{{ meta.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Primary Road Width
+        <input type="number" name="road_width" step="0.1" min="1" value="{{ form_vals.road_width }}" required>
+      </label>
+      <label id="secondary-road-wrap" class="is-hidden">Secondary Road Width (Corner Plot)
+        <input type="number" name="secondary_road_width" step="0.1" min="1" value="{{ form_vals.secondary_road_width }}" placeholder="e.g. 24">
+      </label>
+      <label>Surveyed North Direction
+        <select name="north_direction">
+          {% for dir_opt in allowed_directions %}
+          <option value="{{ dir_opt }}" {% if form_vals.north_direction == dir_opt %}selected{% endif %}>{{ dir_opt }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Proposed Floors (Count)
+        <input type="number" name="proposed_floors" min="1" max="100" step="1" value="{{ form_vals.proposed_floors }}" required>
+      </label>
+      <label>Jurisdiction / Local Authority
+        <input name="jurisdiction_authority" maxlength="120" value="{{ form_vals.jurisdiction_authority }}" placeholder="e.g. GVMC / APCRDA / GHMC / Local Municipality">
+      </label>
+    </div>
+
+    <h3 style="margin-top:18px">Setbacks, Coverage &amp; FAR Limits (Same unit as plot for setbacks)</h3>
+    <div class="form-grid">
+      <label>Front Setback
+        <input type="number" name="front_setback" step="0.1" min="0" value="{{ form_vals.front_setback }}" required>
+      </label>
+      <label>Rear Setback
+        <input type="number" name="rear_setback" step="0.1" min="0" value="{{ form_vals.rear_setback }}" required>
+      </label>
+      <label>Left Side Setback
+        <input type="number" name="left_setback" step="0.1" min="0" value="{{ form_vals.left_setback }}" required>
+      </label>
+      <label>Right Side Setback
+        <input type="number" name="right_setback" step="0.1" min="0" value="{{ form_vals.right_setback }}" required>
+      </label>
+      <label>Max Ground Coverage (%)
+        <input type="number" name="max_ground_coverage_pct" step="0.1" min="5" max="100" value="{{ form_vals.max_ground_coverage_pct }}" required>
+      </label>
+      <label>Permissible FAR / FSI
+        <input type="number" name="max_far" step="0.05" min="0.1" max="20" value="{{ form_vals.max_far }}" required>
+      </label>
+      <label>Proposed Ground Plinth Area (optional)
+        <input type="number" name="proposed_ground_footprint" step="0.1" min="1" value="{{ form_vals.proposed_ground_footprint }}" placeholder="Leave blank = max allowable">
+      </label>
+      <label>Site Slope
+        <select name="site_slope">
+          {% for sl in slope_types %}
+          <option value="{{ sl }}" {% if form_vals.site_slope == sl %}selected{% endif %}>{{ sl|replace('_', ' ')|title }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+
+    <h3 style="margin-top:18px">Soil, Groundwater, Seepage &amp; Site Conditions</h3>
+    <div class="form-grid">
+      <label>Soil Type (From Soil Investigation)
+        <input name="soil_type" maxlength="120" value="{{ form_vals.soil_type }}" placeholder="e.g. Red gravelly morrum / Medium clay">
+      </label>
+      <label>Safe Bearing Capacity SBC (kPa / kN/m², optional)
+        <input type="number" name="soil_bearing_kpa" step="1" min="10" max="5000" value="{{ form_vals.soil_bearing_kpa }}" placeholder="Leave blank if pending test">
+      </label>
+      <label>Groundwater Depth (m, optional)
+        <input type="number" name="groundwater_depth_m" step="0.1" min="0" max="200" value="{{ form_vals.groundwater_depth_m }}" placeholder="e.g. 6.0">
+      </label>
+      <label>Existing Utility Connections
+        <input name="existing_utilities" maxlength="250" value="{{ form_vals.existing_utilities }}" placeholder="e.g. Municipal water main, LT overhead line, storm drain">
+      </label>
+      <label class="full check-inline">
+        <input type="checkbox" name="seepage_observed" value="1" {% if form_vals.seepage_observed %}checked{% endif %}>
+        <span>Site seepage / waterlogging observed (tracked separately from sanitary sewage)</span>
+      </label>
+      <label class="full">Seepage / Drainage Site Notes
+        <input name="seepage_notes" maxlength="250" value="{{ form_vals.seepage_notes }}" placeholder="e.g. Seasonal monsoon runoff along North-East shoulder">
+      </label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">2. Building Program &amp; Space Requirements</h2>
+    <div class="form-grid">
+      <label>Intended Building Use Summary
+        <input name="intended_use" maxlength="160" value="{{ form_vals.intended_use }}" placeholder="e.g. G+2 Family Residence with stilt parking">
+      </label>
+      <label>Bedrooms per Typical Floor
+        <input type="number" name="bedrooms_per_floor" min="0" max="50" value="{{ form_vals.bedrooms_per_floor }}">
+      </label>
+      <label>Bathrooms / Toilets per Floor
+        <input type="number" name="bathrooms_per_floor" min="0" max="50" value="{{ form_vals.bathrooms_per_floor }}">
+      </label>
+      <label>Kitchens per Floor
+        <input type="number" name="kitchen_per_floor" min="0" max="20" value="{{ form_vals.kitchen_per_floor }}">
+      </label>
+      <label>Living &amp; Dining Halls per Floor
+        <input type="number" name="living_dining" min="0" max="20" value="{{ form_vals.living_dining }}">
+      </label>
+      <label>Pooja Rooms (Total)
+        <input type="number" name="pooja_room" min="0" max="10" value="{{ form_vals.pooja_room }}">
+      </label>
+      <label>Parking Bays
+        <input type="number" name="parking_spaces" min="0" max="200" value="{{ form_vals.parking_spaces }}">
+      </label>
+      <label>Balconies per Typical Floor
+        <input type="number" name="balcony" min="0" max="20" value="{{ form_vals.balcony }}">
+      </label>
+      <label>Staircases (Cores)
+        <input type="number" name="staircase" min="1" max="10" value="{{ form_vals.staircase }}">
+      </label>
+      <label>Passenger Lift Shaft
+        <select name="lift_required">
+          <option value="0" {% if form_vals.lift_required == '0' %}selected{% endif %}>Not Required</option>
+          <option value="1" {% if form_vals.lift_required == '1' %}selected{% endif %}>Include Lift Provision</option>
+        </select>
+      </label>
+      <label>Utility / Wash Areas
+        <input type="number" name="utility_room" min="0" max="20" value="{{ form_vals.utility_room }}">
+      </label>
+      <label>Open Terrace Access
+        <select name="terrace">
+          <option value="1" {% if form_vals.terrace == '1' %}selected{% endif %}>Yes (Parapet + Roof Terrace)</option>
+          <option value="0" {% if form_vals.terrace == '0' %}selected{% endif %}>No</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">3. Indian Vastu Shastram &amp; Zone Allocation</h2>
+    <p class="muted small">Switch freely between Classical Indian Vastu and Traditional Telugu Vastu across 8, 16, or 32 directional Padas. South and West road plots are evaluated fairly without automatic rejection.</p>
+    <div class="form-grid">
+      <label>Vastu Tradition / Rule Set
+        <select name="tradition">
+          {% for tkey, tmeta in vastu_traditions.items() %}
+          <option value="{{ tkey }}" {% if form_vals.tradition == tkey %}selected{% endif %}>{{ tmeta.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Directional Zone Resolution
+        <select name="zone_resolution">
+          <option value="8" {% if form_vals.zone_resolution|string == '8' %}selected{% endif %}>8 Cardinal + Intercardinal Directions</option>
+          <option value="16" {% if form_vals.zone_resolution|string == '16' %}selected{% endif %}>16 Maha-Vastu Sectors (22.5°)</option>
+          <option value="32" {% if form_vals.zone_resolution|string == '32' %}selected{% endif %}>32 Ekashiti Perimeter Padas</option>
+        </select>
+      </label>
+      {% set zone_opts = [('north','North (Uttara)'),('northeast','North-East (Ishanya)'),('east','East (Purva)'),('southeast','South-East (Agneya)'),('south','South (Dakshina)'),('southwest','South-West (Nairutya)'),('west','West (Paschima)'),('northwest','North-West (Vayavya)'),('center','Center (Brahmasthana)')] %}
+      {% for field_name, field_label in [
+        ('entrance_zone', 'Proposed Main Entrance Zone'),
+        ('kitchen_zone', 'Kitchen Zone'),
+        ('master_bedroom_zone', 'Master Bedroom Zone'),
+        ('bedrooms_zone', 'Other Bedrooms Zone'),
+        ('pooja_zone', 'Pooja / Prayer Room Zone'),
+        ('toilets_zone', 'Toilets & Bathrooms Zone'),
+        ('staircase_zone', 'Staircase Core Zone'),
+        ('ugt_zone', 'Underground Water Sump (UGT)'),
+        ('oht_zone', 'Overhead Water Tank (OHT)'),
+        ('septic_zone', 'Septic Tank / Drainage Zone')
+      ] %}
+      <label>{{ field_label }}
+        <select name="{{ field_name }}">
+          {% for zval, zlbl in zone_opts %}
+          <option value="{{ zval }}" {% if form_vals[field_name] == zval %}selected{% endif %}>{{ zlbl }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+      <label class="full">Traditional Review Notes
+        <input name="user_notes" maxlength="300" value="{{ form_vals.user_notes }}" placeholder="Optional site constraint or family Vastu preference note">
+      </label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">4. Empty-Site Photographs &amp; Optional Gemini Observation</h2>
+    <p class="muted small">Upload up to {{ max_photos }} JPG, JPEG, PNG, or WEBP photos (stored privately outside static/). Gemini Vision strictly records visible conditions &amp; unknowns without inventing dimensions.</p>
+    <div class="form-grid">
+      <label class="full">Site Photographs (up to {{ max_photos }} images, max 8 MB each)
+        <input type="file" name="site_photos" accept=".jpg,.jpeg,.png,.webp" multiple>
+      </label>
+      <label class="full check-inline">
+        <input type="checkbox" name="run_photo_ai" value="1" {% if ai_configured %}checked{% endif %}>
+        <span>Analyze uploaded photos via Gemini Vision (<span class="badge {{ 'add' if ai_configured else 'provisional' }}">{{ 'Gemini Connected' if ai_configured else 'Offline — Deterministic Analysis Still Runs' }}</span>)</span>
+      </label>
+    </div>
+    <div class="actions" style="margin-top:14px">
+      <button type="submit" class="button primary">Calculate Plot Envelope &amp; Evaluate Vastu →</button>
+    </div>
+  </section>
+</form>
+
+{% if analysis %}
+  {% set p = analysis.site.plot %}
+  {% set env = analysis.site.envelope %}
+  {% set vastu = analysis.vastu %}
+  <div class="metrics">
+    <div class="metric">
+      <span>Total Plot Area</span>
+      <strong>{{ "{:,.2f}".format(p.area_sqft) }} sq.ft</strong>
+      <small>{{ "%.2f"|format(p.area_sqm) }} m² · {{ "%.1f"|format(p.length_ft) }}×{{ "%.1f"|format(p.width_ft) }} ft</small>
+    </div>
+    <div class="metric">
+      <span>Buildable Setback Envelope</span>
+      <strong>{{ "{:,.2f}".format(env.setback_footprint_sqft) }} sq.ft</strong>
+      <small>{{ "%.2f"|format(env.setback_footprint_m2) }} m² ({{ "%.2f"|format(env.buildable_length_m) }}×{{ "%.2f"|format(env.buildable_width_m) }} m)</small>
+    </div>
+    <div class="metric">
+      <span>Proposed Ground Plinth &amp; Coverage</span>
+      <strong>{{ "{:,.2f}".format(env.proposed_ground_plinth_sqft) }} sq.ft ({{ "%.1f"|format(env.ground_coverage_pct) }}%)</strong>
+      <small>Open Space: {{ "{:,.2f}".format(env.open_space_sqft) }} sq.ft ({{ "%.1f"|format(env.open_space_pct) }}%)</small>
+    </div>
+    <div class="metric accent">
+      <span>Permissible BUA &amp; Vastu Score</span>
+      <strong>{{ "{:,.2f}".format(env.max_total_bua_sqft) }} sq.ft (FAR {{ "%.2f"|format(form_vals.max_far|float) }})</strong>
+      <small>Vastu Aligned: {{ vastu.summary.aligned }}/{{ vastu.summary.total_checked }} · Conflicts: {{ vastu.summary.advisory_conflict }}</small>
+    </div>
+  </div>
+
+  {% if analysis.site.warnings or vastu.conflicts %}
+  <section class="panel missing-alert">
+    <h3 style="margin-top:0">Engineering, Bylaw &amp; Vastu Conflict Alerts</h3>
+    <ul style="margin:6px 0 0;padding-left:18px">
+      {% for w in analysis.site.warnings %}<li><strong>Site/Engineering:</strong> {{ w }}</li>{% endfor %}
+      {% for c in vastu.conflicts %}<li><strong>Vastu/Service Conflict:</strong> {{ c }}</li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  <section class="panel">
+    <div class="section-head" style="margin-top:0">
+      <div>
+        <span class="eyebrow">{{ vastu.tradition_label }} · {{ vastu.zone_resolution }}-ZONE VIEW</span>
+        <h2>Vastu Purusha Mandala &amp; Road Classification</h2>
+        <p class="muted small">{{ vastu.road_classification }} · Preferred Entrance Padas: <strong>{{ vastu.preferred_padas|join(", ") }}</strong></p>
+      </div>
+    </div>
+    <p class="note">{{ vastu.separation_notice }}</p>
+
+    <div class="mandala-grid">
+      {% for cell in vastu.mandala_grid %}
+      <div class="mandala-cell {% if cell.is_road_edge %}is-road-edge{% endif %} {% if cell.zone == 'center' %}is-center{% endif %}">
+        <div class="mandala-head">
+          <strong>{{ cell.code }} · {{ cell.sanskrit }}</strong>
+          {% if cell.is_road_edge %}<span class="badge add">Road Edge</span>{% endif %}
+        </div>
+        <span class="muted small">{{ cell.element }}</span>
+        <div class="mandala-items">
+          {% for item in cell["items"] %}
+          <span class="mandala-tag {{ item.status }}">{{ item.element }} ({{ item.rule_id }})</span>
+          {% else %}
+          <span class="muted small">Open / Unassigned</span>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">Detailed Vastu Rules, Exceptions &amp; Alternatives</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>Rule ID</th>
+            <th>Space / Service</th>
+            <th>Assigned Zone</th>
+            <th>Status</th>
+            <th>Traditional Source &amp; Explanation</th>
+            <th>Engineering Exceptions &amp; Suggested Alternative</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in vastu.findings %}
+          <tr>
+            <td><strong>{{ f.rule_id }}</strong></td>
+            <td>{{ f.element_label }}</td>
+            <td>{{ f.zone|upper }}</td>
+            <td>
+              <span class="badge {{ 'add' if f.status == 'aligned' else ('provisional' if f.status == 'acceptable_with_adaptation' else 'deduct') }}">
+                {{ f.status|replace('_', ' ')|title }}
+              </span>
+            </td>
+            <td class="small"><strong>{{ f.traditional_source }}:</strong> {{ f.explanation }}<br><span class="muted">{{ f.applicability }}</span></td>
+            <td class="small"><strong>Exceptions/Conflicts:</strong> {{ f.exceptions_and_conflicts }}<br><strong>Alternative:</strong> {{ f.suggested_alternative }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endif %}
+
+{% if ai_obs %}
+<section class="panel">
+  <h2 style="margin-top:0">Gemini Empty-Site Photo Observation (Advisory Only)</h2>
+  <p class="muted small">Confidence: <strong>{{ ai_obs.confidence|upper }}</strong> · Does not establish property boundaries or soil SBC.</p>
+  <div class="two-col">
+    <div>
+      <h3>Visible Observations</h3>
+      <ul class="small">
+        {% for item in ai_obs.visible_site_conditions %}<li>{{ item }}</li>{% endfor %}
+        {% for item in ai_obs.visible_access_roads %}<li>Road: {{ item }}</li>{% endfor %}
+        {% for item in ai_obs.vegetation_notes %}<li>Vegetation: {{ item }}</li>{% endfor %}
+        {% for item in ai_obs.possible_obstacles %}<li>Obstacle: {{ item }}</li>{% endfor %}
+      </ul>
+    </div>
+    <div>
+      <h3>Explicit Unknowns Requiring Field Survey</h3>
+      <ul class="small">
+        {% for u in ai_obs.unknown_factors %}<li>{{ u }}</li>{% endfor %}
+        {% for a in ai_obs.assumptions_notice %}<li>{{ a }}</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{% if site_photos %}
+<section class="panel">
+  <h2 style="margin-top:0">Uploaded Site Photographs (Protected Project Storage)</h2>
+  <div class="site-photo-grid">
+    {% for photo in site_photos %}
+    <div class="site-photo-card">
+      <img src="{{ url_for('project_site_file', project_id=project.id, file_id=photo.id) }}" alt="Uploaded empty site photo #{{ photo.id }}">
+      <p class="small muted" style="margin:6px 0 0">{{ "%.1f"|format(photo.byte_size / 1024.0) }} KB · SHA-256: {{ photo.sha256[:10] }}…</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<script src="{{ url_for('static', filename='js/design_studio.js') }}"></script>
+{% endblock %}

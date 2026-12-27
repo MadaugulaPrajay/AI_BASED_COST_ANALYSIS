@@ -349,6 +349,30 @@ html[data-theme="dark"] .flash.error{background:#3b211f;color:#ffd7d0;border-col
   *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
 
+/* AI BIM VISION · Vastu Mandala & Site Studio Grid */
+.is-hidden{display:none !important}
+.mandala-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.mandala-cell{background:var(--white);border:1px solid var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;min-height:110px}
+.mandala-cell.is-road-edge{border:2px solid var(--blue);box-shadow:0 4px 14px rgba(36,123,160,.14)}
+.mandala-cell.is-center{background:#f7fbff}
+.mandala-head{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px}
+.mandala-head strong{color:var(--navy)}
+.mandala-items{display:flex;flex-direction:column;gap:4px;margin-top:4px}
+.mandala-tag{font-size:11px;padding:3px 7px;border-radius:6px;background:#eef4fb;color:#173552;font-weight:600}
+.mandala-tag.aligned{background:#e1f6ea;color:#165b33}
+.mandala-tag.acceptable_with_adaptation{background:#fff4d8;color:#7a5100}
+.mandala-tag.advisory_conflict{background:#fdeceb;color:#99241c}
+.site-photo-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:10px}
+.site-photo-card{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--white);padding:8px}
+.site-photo-card img{width:100%;height:130px;object-fit:cover;border-radius:6px;display:block}
+html[data-theme="dark"] .mandala-cell{background:#122033;border-color:#304258}
+html[data-theme="dark"] .mandala-cell.is-center{background:#182c46}
+html[data-theme="dark"] .mandala-tag.aligned{background:#173728;color:#bbf7d0}
+html[data-theme="dark"] .mandala-tag.acceptable_with_adaptation{background:#3c2f14;color:#fde68a}
+html[data-theme="dark"] .mandala-tag.advisory_conflict{background:#3d2020;color:#fecaca}
+html[data-theme="dark"] .site-photo-card{background:#122033;border-color:#304258}
+@media(max-width:680px){.mandala-grid{grid-template-columns:1fr}}
+
 @media print{
   .blueprint-backdrop,.topbar,.nav-toggle,.theme-toggle,.skip-link,.actions,.back,footer{display:none !important}
   body{background:white}

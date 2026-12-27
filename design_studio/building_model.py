@@ -30,9 +30,21 @@ class SiteSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     plot_width_m: Optional[float] = Field(default=None, gt=0.0, le=5000.0)
     plot_length_m: Optional[float] = Field(default=None, gt=0.0, le=5000.0)
+    plot_shape: Literal["rectangular", "square", "corner", "irregular"] = "rectangular"
+    custom_plot_area_m2: Optional[float] = Field(default=None, gt=0.0, le=1_000_000.0)
+    road_direction: str = Field(default="north", max_length=32)
+    secondary_road_direction: Optional[str] = Field(default=None, max_length=32)
     road_width_m: Optional[float] = Field(default=None, gt=0.0, le=200.0)
+    secondary_road_width_m: Optional[float] = Field(default=None, gt=0.0, le=200.0)
+    display_unit: Literal["ft", "m"] = "ft"
     orientation: str = Field(default="unknown", max_length=32)
+    site_slope: str = Field(default="flat", max_length=60)
     soil_bearing_kpa: Optional[float] = Field(default=None, gt=0.0, le=5000.0)
+    groundwater_depth_m: Optional[float] = Field(default=None, ge=0.0, le=200.0)
+    seepage_observed: bool = False
+    seepage_notes: str = Field(default="", max_length=250)
+    jurisdiction_authority: str = Field(default="", max_length=120)
+    existing_utilities: str = Field(default="", max_length=250)
     setbacks: SetbackSpec = Field(default_factory=SetbackSpec)
 
 
@@ -145,11 +157,14 @@ class BuildingModel(BaseModel):
     """Canonical data contract shared across Design Studio & Cost Estimation."""
 
     model_config = ConfigDict(extra="forbid")
-    schema_version: str = "1.0"
-    project_type: Literal["Residential", "Commercial", "Institutional"] = "Residential"
+    schema_version: str = "1.1"
+    project_type: Literal["Residential", "Commercial", "Institutional", "Mixed-Use"] = "Residential"
     building_type: str = Field(default="G+2", min_length=1, max_length=40)
     units: Literal["meters"] = "meters"
     site: SiteSpec = Field(default_factory=SiteSpec)
+    program: dict = Field(default_factory=dict)
+    vastu: dict = Field(default_factory=dict)
+    services_summary: dict = Field(default_factory=dict)
     floors: list[FloorSpec] = Field(default_factory=list)
     rooms: list[RoomSpec] = Field(default_factory=list)
     walls: list[WallSpec] = Field(default_factory=list)

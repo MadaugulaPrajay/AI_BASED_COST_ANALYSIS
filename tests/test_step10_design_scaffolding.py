@@ -77,8 +77,11 @@ def test_design_studio_module_registry_and_pending_phase_guards():
     modules = list_studio_modules_status()
     names = {m["name"] for m in modules}
     expected = {
+        "units",
         "site_analysis",
+        "vastu_engine",
         "building_design",
+        "building_services",
         "floor_plan",
         "building_3d",
         "bim_engine",
@@ -93,8 +96,10 @@ def test_design_studio_module_registry_and_pending_phase_guards():
     assert expected == names
 
     model = create_empty_building_model(project_type="Residential", building_type="G+2")
+    with pytest.raises(DesignStudioValidationError):
+        analyze_site_survey()
+
     for call in (
-        lambda: analyze_site_survey(),
         lambda: generate_preliminary_design(),
         lambda: render_2d_svg(model),
         lambda: export_glb_bytes(model),

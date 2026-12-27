@@ -36,6 +36,7 @@ def compute_allowable_envelope(
     plot_length_m: float,
     rules: ZoningRulesConfig | None = None,
     proposed_floors: int = 1,
+    plot_area_override_m2: float | None = None,
 ) -> dict:
     """Compute buildable envelope dimensions after setbacks and allowable FAR area."""
     if plot_width_m <= 0 or plot_length_m <= 0:
@@ -51,8 +52,8 @@ def compute_allowable_envelope(
             "Plot setbacks exceed confirmed plot dimensions; adjust setbacks or verify plot size."
         )
 
-    plot_area = round(plot_width_m * plot_length_m, 4)
-    setback_footprint = round(net_width * net_length, 4)
+    plot_area = round(float(plot_area_override_m2), 4) if plot_area_override_m2 else round(plot_width_m * plot_length_m, 4)
+    setback_footprint = round(min(net_width * net_length, plot_area), 4)
     coverage_cap = round(plot_area * (cfg.max_ground_coverage_pct / 100.0), 4)
     max_ground_footprint = min(setback_footprint, coverage_cap)
     max_total_bua = round(plot_area * cfg.max_far, 4)
