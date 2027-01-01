@@ -38,6 +38,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
+from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.utils import secure_filename
@@ -89,6 +90,7 @@ from gemini_service import (
     extract_building_requirements,
     extract_drawing_for_planning,
     load_gemini_config,
+    prune_satisfied_missing_inputs,
 )
 from planning_engine import (
     build_project_plan,
@@ -1747,7 +1749,18 @@ def create_app(test_config: dict | None = None) -> Flask:
         return cfg, factory, today_key, usage_today
 
     def _is_json_api_request() -> bool:
-        return request.is_json or request.path.endswith(("/assistant/ask", "/assistant/extract"))
+        return (
+            request.is_json
+            or request.headers.get("X-Requested-With") == "fetch"
+            or request.path.endswith(
+                (
+                    "/assistant/ask",
+                    "/assistant/extract",
+                    "/assistant/approve-all",
+                    "/assistant/dismiss-extraction",
+                )
+            )
+        )
 
     def _is_safe_next_url(target: str | None) -> bool:
         if not target:
@@ -5266,6 +5279,146 @@ def create_app(test_config: dict | None = None) -> Flask:
             mimetype="application/pdf",
         )
 
+    def _payload_to_multidict(raw_data: dict) -> MultiDict:
+        md = MultiDict()
+        for k, v in (raw_data or {}).items():
+            if k in ("csrf_token", "extract_log_id", "card_index", "openings"):
+                continue
+            if isinstance(v, list):
+                for entry in v:
+                    if entry is not None:
+                        md.add(str(k), str(entry))
+            elif v is not None:
+                md.add(str(k), str(v))
+        for idx, op in enumerate(raw_data.get("openings") or [], start=1):
+            if not isinstance(op, dict):
+                continue
+            md.add("opening_label[]", str(op.get("label") or f"Opening #{idx}"))
+            md.add("opening_nos[]", str(op.get("nos") if op.get("nos") is not None else "1"))
+            md.add("opening_width[]", "" if op.get("width") is None else str(op.get("width")))
+            md.add("opening_height[]", "" if op.get("height") is None else str(op.get("height")))
+        return md
+
+    def _get_latest_active_extract_log(project: Project):
+        latest_ext = (
+            AIInteractionLog.query.filter_by(project_id=project.id, mode="extract")
+            .order_by(AIInteractionLog.id.desc())
+            .first()
+        )
+        if not latest_ext:
+            return None, None
+        try:
+            payload = json.loads(latest_ext.assistant_response)
+        except (json.JSONDecodeError, TypeError):
+            return None, None
+        if not isinstance(payload, dict) or payload.get("dismissed"):
+            return None, None
+        existing_item_ids = {it.id for it in project.items}
+        for card in payload.get("proposed_items") or []:
+            app_id = card.get("approved_item_id")
+            if card.get("approved") and app_id not in existing_item_ids:
+                card["approved"] = False
+                card.pop("approved_item_id", None)
+                card.pop("approved_quantity", None)
+                card.pop("approved_amount", None)
+                card.pop("measurements_url", None)
+            if card.get("ready_for_python_engine") and card.get("missing_inputs"):
+                card["missing_inputs"] = prune_satisfied_missing_inputs(
+                    card.get("fields") or [], card.get("missing_inputs") or []
+                )
+        return latest_ext, payload
+
+    def _approve_extracted_item_to_boq(
+        project: Project,
+        form_or_md,
+        *,
+        extract_log=None,
+        card_index=None,
+    ) -> tuple[EstimateItem, dict]:
+        g_fn = form_or_md.get
+        activity_key = str(g_fn("activity") or "").strip()
+        custom_desc = str(g_fn("boq_description") or "").strip()
+        rate_raw = str(g_fn("rate") or "").strip()
+
+        ext_payload = None
+        parsed_idx = None
+        if extract_log is not None and extract_log.project_id == project.id and card_index is not None:
+            try:
+                parsed_idx = int(card_index)
+                ext_payload = json.loads(extract_log.assistant_response)
+                proposed = ext_payload.get("proposed_items") or []
+                if 0 <= parsed_idx < len(proposed):
+                    card_obj = proposed[parsed_idx]
+                    existing_ids = {it.id for it in project.items}
+                    if card_obj.get("approved") and card_obj.get("approved_item_id") in existing_ids:
+                        raise ValueError("This extracted item was already approved and added to the BOQ.")
+                else:
+                    parsed_idx = None
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                if "already approved" in str(exc):
+                    raise
+                ext_payload = None
+                parsed_idx = None
+
+        rate_val = safe_float(rate_raw if rate_raw != "" else "0", "Unit rate", min_value=0.0)
+        calc = _run_activity_from_form(activity_key, form_or_md)
+
+        item = EstimateItem(
+            project_id=project.id,
+            description=(custom_desc or calc["activity_name"])[:200],
+            category=calc["category"],
+            work_section=infer_work_section(calc["category"], custom_desc or calc["activity_name"], "Measured"),
+            item_type="Measured",
+            unit=calc["unit"],
+            measurement_notes=f"Engineer-approved from NL extraction ({calc['is_code']})"[:250],
+            quantity=0.0,
+            rate=rate_val,
+            amount=0.0,
+        )
+        db.session.add(item)
+        db.session.flush()
+
+        for row_dict in calc["rows"]:
+            db.session.add(MeasurementRow(item_id=item.id, **row_dict))
+        db.session.flush()
+        sync_item_from_measurement_rows(item)
+
+        item_payload = {
+            "id": item.id,
+            "description": item.description,
+            "category": item.category,
+            "unit": item.unit,
+            "quantity": round(float(item.quantity or 0.0), 4),
+            "rate": round(float(item.rate or 0.0), 2),
+            "amount": round(float(item.amount or 0.0), 2),
+            "measurements_url": url_for("item_measurements", item_id=item.id),
+        }
+
+        if ext_payload is not None and parsed_idx is not None:
+            card_obj = ext_payload["proposed_items"][parsed_idx]
+            card_obj["approved"] = True
+            card_obj["approved_item_id"] = item.id
+            card_obj["approved_description"] = item.description
+            card_obj["approved_quantity"] = item_payload["quantity"]
+            card_obj["approved_unit"] = item.unit
+            card_obj["approved_rate"] = item_payload["rate"]
+            card_obj["approved_amount"] = item_payload["amount"]
+            card_obj["measurements_url"] = item_payload["measurements_url"]
+            if card_obj.get("method_field"):
+                mv = str(g_fn(card_obj["method_field"]) or "").strip()
+                if mv:
+                    card_obj["method_value"] = mv
+            for f_spec in card_obj.get("fields") or []:
+                raw_v = str(g_fn(f_spec["name"]) or "").strip()
+                if raw_v != "":
+                    try:
+                        f_spec["value"] = float(raw_v)
+                    except ValueError:
+                        pass
+            extract_log.assistant_response = json.dumps(ext_payload)
+
+        return item, item_payload
+
     @application.route("/projects/<int:project_id>/assistant")
     @login_required
     def ai_assistant(project_id):
@@ -5293,6 +5446,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                 }
             )
 
+        latest_ext_log, latest_extraction = _get_latest_active_extract_log(project)
+
         return render_template(
             "ai_assistant.html",
             project=project,
@@ -5304,6 +5459,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             logs=rendered_logs,
             activities=ACTIVITIES,
             engineering_warning=ENGINEERING_WARNING,
+            latest_extract_log_id=latest_ext_log.id if latest_ext_log else None,
+            latest_extraction_json=json.dumps(latest_extraction) if latest_extraction else "",
         )
 
     @application.route("/projects/<int:project_id>/assistant/ask", methods=["POST"])
@@ -5425,6 +5582,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 "model": result["model"],
                 "usage_today": usage_today + 1,
                 "daily_limit": cfg.daily_limit,
+                "extract_log_id": log_entry.id,
                 "extraction": result["extraction"],
             }
         )
@@ -5433,34 +5591,39 @@ def create_app(test_config: dict | None = None) -> Flask:
     @login_required
     def ai_assistant_approve(project_id):
         project = _get_authorized_project_or_404(project_id)
-        activity_key = (request.form.get("activity") or "").strip()
-        custom_desc = (request.form.get("boq_description") or "").strip()
-        rate_raw = (request.form.get("rate") or "").strip()
+        wants_json = bool(request.is_json or request.headers.get("X-Requested-With") == "fetch")
+        raw_json = request.get_json(silent=True) if request.is_json else None
+        payload_data = _payload_to_multidict(raw_json) if raw_json is not None else request.form
+
+        ext_log_id = (raw_json or {}).get("extract_log_id") if raw_json else request.form.get("extract_log_id")
+        card_idx = (raw_json or {}).get("card_index") if raw_json else request.form.get("card_index")
+        extract_log = None
+        if ext_log_id:
+            try:
+                cand = db.session.get(AIInteractionLog, int(ext_log_id))
+                if cand and cand.project_id == project.id and cand.mode == "extract":
+                    extract_log = cand
+            except (TypeError, ValueError):
+                extract_log = None
 
         try:
-            rate_val = safe_float(rate_raw if rate_raw != "" else "0", "Unit rate", min_value=0.0)
-            calc = _run_activity_from_form(activity_key, request.form)
-
-            item = EstimateItem(
-                project_id=project.id,
-                description=(custom_desc or calc["activity_name"])[:200],
-                category=calc["category"],
-                work_section=infer_work_section(calc["category"], custom_desc or calc["activity_name"], "Measured"),
-                item_type="Measured",
-                unit=calc["unit"],
-                measurement_notes=f"Engineer-approved from NL extraction ({calc['is_code']})"[:250],
-                quantity=0.0,
-                rate=rate_val,
-                amount=0.0,
+            item, item_payload = _approve_extracted_item_to_boq(
+                project,
+                payload_data,
+                extract_log=extract_log,
+                card_index=card_idx,
             )
-            db.session.add(item)
-            db.session.flush()
-
-            for row_dict in calc["rows"]:
-                db.session.add(MeasurementRow(item_id=item.id, **row_dict))
-            db.session.flush()
-            sync_item_from_measurement_rows(item)
             db.session.commit()
+            if wants_json:
+                db.session.refresh(project)
+                return jsonify(
+                    {
+                        "ok": True,
+                        "item": item_payload,
+                        "totals": project_totals(project),
+                        "items_count": len(project.items),
+                    }
+                ), 200
             flash(
                 f"Approved & calculated '{item.description}' via Python IS 1200 engine "
                 f"(Net: {item.quantity:.3f} {item.unit}).",
@@ -5469,8 +5632,103 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("item_measurements", item_id=item.id))
         except ValueError as exc:
             db.session.rollback()
+            if wants_json:
+                return jsonify({"ok": False, "message": str(exc)}), 400
             flash(f"Approval blocked — Python engine validation: {exc}", "error")
             return redirect(url_for("ai_assistant", project_id=project.id))
+
+    @application.route("/projects/<int:project_id>/assistant/approve-all", methods=["POST"])
+    @login_required
+    def ai_assistant_approve_all(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        data = request.get_json(silent=True) or {}
+        items_list = data.get("items") or []
+        if not isinstance(items_list, list) or not items_list:
+            return jsonify({"ok": False, "message": "Select or provide at least one extracted item to approve."}), 400
+        if len(items_list) > 50:
+            return jsonify({"ok": False, "message": "Maximum 50 extracted items can be approved in a single batch."}), 400
+
+        ext_log_id = data.get("extract_log_id")
+        extract_log = None
+        if ext_log_id:
+            try:
+                cand = db.session.get(AIInteractionLog, int(ext_log_id))
+                if cand and cand.project_id == project.id and cand.mode == "extract":
+                    extract_log = cand
+            except (TypeError, ValueError):
+                extract_log = None
+
+        results = []
+        approved_count = 0
+        failed_count = 0
+        for raw_entry in items_list:
+            if not isinstance(raw_entry, dict):
+                continue
+            card_idx = raw_entry.get("card_index")
+            md = _payload_to_multidict(raw_entry)
+            try:
+                with db.session.begin_nested():
+                    _item, item_payload = _approve_extracted_item_to_boq(
+                        project,
+                        md,
+                        extract_log=extract_log,
+                        card_index=card_idx,
+                    )
+                approved_count += 1
+                results.append({"card_index": card_idx, "ok": True, "item": item_payload})
+            except ValueError as exc:
+                failed_count += 1
+                results.append({"card_index": card_idx, "ok": False, "message": str(exc)})
+
+        db.session.commit()
+        db.session.refresh(project)
+        msg = f"Approved & calculated {approved_count} item(s) via Python IS 1200 engine"
+        if failed_count:
+            msg += f"; {failed_count} item(s) still need missing/valid inputs."
+        else:
+            msg += "."
+        return jsonify(
+            {
+                "ok": True,
+                "approved_count": approved_count,
+                "failed_count": failed_count,
+                "results": results,
+                "totals": project_totals(project),
+                "items_count": len(project.items),
+                "message": msg,
+            }
+        ), 200
+
+    @application.route("/projects/<int:project_id>/assistant/dismiss-extraction", methods=["POST"])
+    @login_required
+    def ai_assistant_dismiss_extraction(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        data = request.get_json(silent=True) or {}
+        ext_log_id = data.get("extract_log_id")
+        target = None
+        if ext_log_id:
+            try:
+                cand = db.session.get(AIInteractionLog, int(ext_log_id))
+                if cand and cand.project_id == project.id and cand.mode == "extract":
+                    target = cand
+            except (TypeError, ValueError):
+                target = None
+        if target is None:
+            target = (
+                AIInteractionLog.query.filter_by(project_id=project.id, mode="extract")
+                .order_by(AIInteractionLog.id.desc())
+                .first()
+            )
+        if target is not None:
+            try:
+                payload = json.loads(target.assistant_response)
+                if isinstance(payload, dict):
+                    payload["dismissed"] = True
+                    target.assistant_response = json.dumps(payload)
+                    db.session.commit()
+            except (json.JSONDecodeError, TypeError):
+                pass
+        return jsonify({"ok": True}), 200
 
     @application.route("/projects/<int:project_id>/assistant/clear", methods=["POST"])
     @login_required

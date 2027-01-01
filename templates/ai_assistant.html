@@ -6,7 +6,7 @@
   <div>
     <p class="eyebrow">EXPLAINABLE AI CONSTRUCTION ASSISTANT · {{ ai_model }}</p>
     <h1>{{ project.name }} — Gemini Assistant</h1>
-    <p class="muted">
+    <p class="muted" id="boq-header-summary" data-area="{{ totals.total_built_up_area|round(2) }}">
       Verified BOQ Total: <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong> ·
       {{ totals.total_built_up_area|round(2) }} m² total ·
       {{ project.items|length }} item(s)
@@ -108,7 +108,9 @@
 
     <form id="nl-extract-form" class="stack"
           data-extract-url="{{ url_for('ai_assistant_extract', project_id=project.id) }}"
-          data-approve-url="{{ url_for('ai_assistant_approve', project_id=project.id) }}">
+          data-approve-url="{{ url_for('ai_assistant_approve', project_id=project.id) }}"
+          data-approve-all-url="{{ url_for('ai_assistant_approve_all', project_id=project.id) }}"
+          data-dismiss-url="{{ url_for('ai_assistant_dismiss_extraction', project_id=project.id) }}">
       <label>Describe building or work package
         <textarea id="extract-text" rows="4" placeholder="Example: Estimate 230mm brick masonry for 2 long walls of 12m C/C and 2 short walls of 10m C/C, 3.0m high, deducting 1 door (1.0m × 2.1m) and 4 windows (1.5m × 1.2m)." required></textarea>
       </label>
@@ -118,9 +120,10 @@
       </div>
     </form>
 
+    <textarea id="initial-extraction-data" data-extract-log-id="{{ latest_extract_log_id or '' }}" hidden>{{ latest_extraction_json or '' }}</textarea>
     <div id="extraction-results"></div>
   </section>
 </div>
 
-<script src="{{ url_for('static', filename='js/assistant.js') }}"></script>
+<script src="{{ url_for('static', filename='js/assistant.js') }}?v=2"></script>
 {% endblock %}

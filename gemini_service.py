@@ -708,6 +708,21 @@ def ask_construction_assistant(
         return _map_api_error(exc, cfg)
 
 
+def prune_satisfied_missing_inputs(normalized_fields: list[dict], missing_inputs: list[str]) -> list[str]:
+    """Strip field-name warnings when a populated/default value satisfies the Python engine."""
+    populated_tokens = set()
+    for f in normalized_fields or []:
+        if f.get("value") is not None:
+            name = str(f.get("name") or "").lower()
+            label = str(f.get("label") or "").lower()
+            if name:
+                populated_tokens.add(name)
+                populated_tokens.add(name.replace("_", " "))
+            if label:
+                populated_tokens.add(label)
+    return [m for m in (missing_inputs or []) if str(m).strip().lower() not in populated_tokens]
+
+
 def _normalize_extracted_item(raw_item: dict) -> dict | None:
     """Validate and enrich an AI-extracted item against Python quantity_engine rules."""
     activity_key = str(raw_item.get("activity_key") or "").strip()
@@ -760,6 +775,7 @@ def _normalize_extracted_item(raw_item: dict) -> dict | None:
         preview_summary = ""
     else:
         preview_summary = python_preview.get("summary_formula", "")
+        missing_inputs = prune_satisfied_missing_inputs(normalized_fields, missing_inputs)
 
     return {
         "activity_key": activity_key,

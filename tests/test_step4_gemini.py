@@ -507,3 +507,230 @@ def test_demo_project_with_parking_pool_and_chat_with_ai_navigation(app_factory)
         with app_inst.app_context():
             db.session.remove()
             db.engine.dispose()
+
+
+def test_multi_item_inline_and_batch_approval_persistence_and_rbac(app_factory):
+    """Ensure approving one item preserves remaining cards and batch approval calculates all valid items."""
+    multi_json = json.dumps(
+        {
+            "summary": "Site clearance, excavation, PCC and masonry package.",
+            "proposed_items": [
+                {
+                    "activity_key": "site_clearance",
+                    "boq_description": "Site clearance 25x20",
+                    "method_value": "",
+                    "fields": [
+                        {"name": "nos", "value": 1},
+                        {"name": "length", "value": 25.0},
+                        {"name": "breadth", "value": 20.0},
+                        {"name": "extra_margin", "value": None},
+                    ],
+                    "openings": [],
+                    "missing_inputs": ["extra_margin"],
+                    "assumptions": ["Default extra_margin=0 used."],
+                    "reasoning": "From plot area.",
+                },
+                {
+                    "activity_key": "earthwork_excavation",
+                    "boq_description": "Earthwork for 20 footings",
+                    "method_value": "standard",
+                    "fields": [
+                        {"name": "nos", "value": 20},
+                        {"name": "length", "value": 2.4},
+                        {"name": "breadth", "value": 2.4},
+                        {"name": "depth", "value": 1.8},
+                    ],
+                    "openings": [],
+                    "missing_inputs": [],
+                    "assumptions": [],
+                    "reasoning": "20 footing pits.",
+                },
+                {
+                    "activity_key": "pcc",
+                    "boq_description": "PCC below footings",
+                    "method_value": "standard",
+                    "fields": [
+                        {"name": "nos", "value": 20},
+                        {"name": "length", "value": 2.2},
+                        {"name": "breadth", "value": 2.2},
+                        {"name": "thickness", "value": 0.1},
+                    ],
+                    "openings": [],
+                    "missing_inputs": [],
+                    "assumptions": [],
+                    "reasoning": "100mm PCC pad.",
+                },
+                {
+                    "activity_key": "brick_masonry",
+                    "boq_description": "Brickwork missing thickness",
+                    "method_value": "standard",
+                    "fields": [
+                        {"name": "nos", "value": 1},
+                        {"name": "length", "value": 40.0},
+                        {"name": "height", "value": 3.0},
+                        {"name": "wall_thickness", "value": None},
+                    ],
+                    "openings": [],
+                    "missing_inputs": ["wall_thickness"],
+                    "assumptions": [],
+                    "reasoning": "Wall thickness omitted.",
+                },
+            ],
+            "overall_missing_information": ["Brick wall thickness missing."],
+            "overall_assumptions": ["Rates supplied by engineer."],
+            "reasoning": "Multi-stage takeoff.",
+        }
+    )
+
+    class _MultiClient:
+        class models:
+            @staticmethod
+            def generate_content(**_kwargs):
+                return type("R", (), {"text": multi_json})()
+
+    cfg = GeminiConfig(api_key="test-key-123456", model="gemini-4-hydrogen", daily_limit=50, max_output_tokens=4096)
+    app_inst = app_factory(cfg, client_factory=lambda _k: _MultiClient(), db_name="multi_batch.db")
+    try:
+        pid, _ = _seed_g2_project(app_inst)
+        client = _authed_client(app_inst)
+
+        # 1. Extract and check defaulted extra_margin does NOT trigger false missing warning on site_clearance
+        r_ext = client.post(
+            f"/projects/{pid}/assistant/extract",
+            json={"description": "Clear 25x20 site, excavate 20 pits 2.4x2.4x1.8, PCC 20x2.2x2.2x0.1, brick wall 40x3m"},
+        )
+        assert r_ext.status_code == 200
+        ext_body = r_ext.get_json()
+        extract_log_id = ext_body["extract_log_id"]
+        items = ext_body["extraction"]["proposed_items"]
+        assert len(items) == 4
+        assert items[0]["ready_for_python_engine"] is True
+        assert items[0]["missing_inputs"] == []
+        assert items[3]["ready_for_python_engine"] is False
+
+        # 2. Inline JSON approval of item 0 stays inline and persists approval on extract_log
+        r_one = client.post(
+            f"/projects/{pid}/assistant/approve",
+            json={
+                "extract_log_id": extract_log_id,
+                "card_index": 0,
+                "activity": "site_clearance",
+                "boq_description": "Site clearance 25x20",
+                "rate": "25",
+                "nos": "1",
+                "length": "25",
+                "breadth": "20",
+                "extra_margin": "0",
+            },
+        )
+        assert r_one.status_code == 200
+        one_json = r_one.get_json()
+        assert one_json["ok"] is True
+        assert one_json["item"]["quantity"] == 500.0
+        assert one_json["items_count"] == 2
+
+        # Duplicate inline approval of already-approved card 0 is blocked cleanly
+        r_dup = client.post(
+            f"/projects/{pid}/assistant/approve",
+            json={
+                "extract_log_id": extract_log_id,
+                "card_index": 0,
+                "activity": "site_clearance",
+                "boq_description": "Site clearance 25x20",
+                "rate": "25",
+                "nos": "1",
+                "length": "25",
+                "breadth": "20",
+                "extra_margin": "0",
+            },
+        )
+        assert r_dup.status_code == 400
+        assert r_dup.get_json()["ok"] is False
+
+        # 3. Reloading /assistant keeps the extraction state & remaining cards alive
+        r_page = client.get(f"/projects/{pid}/assistant")
+        assert r_page.status_code == 200
+        assert b"Earthwork for 20 footings" in r_page.data
+        assert b"PCC below footings" in r_page.data
+
+        # 4. Batch approve-all saves valid items 1 & 2 even while incomplete item 3 fails validation cleanly
+        r_all = client.post(
+            f"/projects/{pid}/assistant/approve-all",
+            json={
+                "extract_log_id": extract_log_id,
+                "items": [
+                    {
+                        "card_index": 1,
+                        "activity": "earthwork_excavation",
+                        "boq_description": "Earthwork for 20 footings",
+                        "rate": "350",
+                        "method": "standard",
+                        "nos": "20",
+                        "length": "2.4",
+                        "breadth": "2.4",
+                        "depth": "1.8",
+                    },
+                    {
+                        "card_index": 2,
+                        "activity": "pcc",
+                        "boq_description": "PCC below footings",
+                        "rate": "5500",
+                        "method": "standard",
+                        "nos": "20",
+                        "length": "2.2",
+                        "breadth": "2.2",
+                        "thickness": "0.1",
+                    },
+                    {
+                        "card_index": 3,
+                        "activity": "brick_masonry",
+                        "boq_description": "Brickwork missing thickness",
+                        "rate": "6500",
+                        "method": "standard",
+                        "nos": "1",
+                        "length": "40",
+                        "height": "3",
+                        "wall_thickness": "",
+                    },
+                ],
+            },
+        )
+        assert r_all.status_code == 200
+        all_json = r_all.get_json()
+        assert all_json["approved_count"] == 2
+        assert all_json["failed_count"] == 1
+        assert all_json["items_count"] == 4  # 1 seeded + 3 approved
+
+        with app_inst.app_context():
+            ew = EstimateItem.query.filter_by(project_id=pid, description="Earthwork for 20 footings").first()
+            pcc = EstimateItem.query.filter_by(project_id=pid, description="PCC below footings").first()
+            assert ew is not None and ew.quantity == 207.36
+            assert pcc is not None and pcc.quantity == 9.68
+            assert EstimateItem.query.filter_by(project_id=pid, description="Brickwork missing thickness").first() is None
+
+        # 5. Dismiss extraction panel leaves BOQ items intact
+        r_dis = client.post(
+            f"/projects/{pid}/assistant/dismiss-extraction",
+            json={"extract_log_id": extract_log_id},
+        )
+        assert r_dis.status_code == 200
+        r_page2 = client.get(f"/projects/{pid}/assistant")
+        assert b"Earthwork for 20 footings" not in r_page2.data
+
+        # 6. Cross-user RBAC protection on approve-all & dismiss-extraction
+        c2 = app_inst.test_client()
+        c2.post(
+            "/register",
+            data={
+                "username": "othereng",
+                "email": "other@test.local",
+                "password": "Other@Password9",
+                "confirm_password": "Other@Password9",
+            },
+        )
+        assert c2.post(f"/projects/{pid}/assistant/approve-all", json={"items": []}).status_code == 403
+        assert c2.post(f"/projects/{pid}/assistant/dismiss-extraction", json={}).status_code == 403
+    finally:
+        with app_inst.app_context():
+            db.session.remove()
+            db.engine.dispose()
