@@ -55,10 +55,37 @@
 </div>
 
 <section class="panel">
-  <h2 style="margin-top:0">1. Configure Rate Basis, Approval Gate &amp; Sync to BOQ</h2>
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2 style="margin:0">1. Select Saved Design Revision, Rate Basis &amp; Approval Gate</h2>
+      <p class="small muted">
+        {% if active_ver %}Active Source Revision: <strong>v{{ active_ver.version_num }} ({{ active_ver.design_status|upper }})</strong> · {% endif %}
+        BIM Built-up Area: <strong>{{ "%.2f"|format(preview.bim_total_built_up_area_m2) }} m²</strong>
+        ({{ preview.floors_count }} floors × {{ "%.2f"|format(preview.area_per_floor_m2) }} m²/floor)
+        vs. Project Summary: <strong>{{ "%.2f"|format(totals.total_built_up_area) }} m²</strong>
+      </p>
+    </div>
+    {% if versions %}
+    <form method="get" class="inline-form">
+      <label class="small muted">Source Design Revision:
+        <select name="version_id">
+          {% for v in versions %}
+          <option value="{{ v.id }}" {% if active_ver and v.id == active_ver.id %}selected{% endif %}>
+            v{{ v.version_num }} · {{ v.design_status|title }}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="button" type="submit">Load Revision</button>
+    </form>
+    {% endif %}
+  </div>
   <form method="post" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="sync_boq">
+    {% if active_ver %}
+    <input type="hidden" name="version_id" value="{{ active_ver.id }}">
+    {% endif %}
     <label>Active Rate Source Basis
       <select name="rate_source">
         <option value="local">Local Market / Supplier Rates</option>

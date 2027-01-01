@@ -551,12 +551,17 @@ def preview_model_cost_takeoff(
         it["preview_amount"] = round(float(it["quantity"]) * u_rate, 2)
         preview_total += it["preview_amount"]
 
+    bim_total_bua_m2 = round(float(area_b["total_built_up_area"]), 2)
+    bua_per_floor_m2 = round(bim_total_bua_m2 / max(1, n_floors), 2)
     return {
         "status": status,
         "items": items_spec,
         "bbs_rows": bbs_rows,
         "total_steel_kg": total_steel_kg,
-        "area_per_floor_m2": round(area_b["ground_floor_footprint"], 2),
+        "area_per_floor_m2": bua_per_floor_m2,
+        "bim_total_built_up_area_m2": bim_total_bua_m2,
+        "plinth_area_per_floor_m2": round(area_b["ground_floor_footprint"], 2),
+        "bim_total_plinth_area_m2": round(area_b["total_plinth_area"], 2),
         "floors_count": n_floors,
         "preview_direct_subtotal": round(preview_total, 2),
         "engineering_note": (
@@ -584,6 +589,7 @@ def sync_building_model_to_boq(
     rate_edition_date: str = "",
     replace_existing_synced: bool = True,
     require_approved: bool = True,
+    active_version_id: Optional[int] = None,
 ) -> dict[str, Any]:
     """Commit BuildingModel + Services takeoff cleanly into EstimateItem, MeasurementRow, RateAnalysis & BBS."""
     takeoff = preview_model_cost_takeoff(
@@ -641,10 +647,12 @@ def sync_building_model_to_boq(
     for bbs_kwargs in takeoff["bbs_rows"]:
         db.session.add(BarBendingRow(project_id=project.id, **bbs_kwargs))
 
-    # Sync Project metadata built-up dimensions cleanly
+    # Sync Project metadata built-up dimensions cleanly to match selected BIM revision
     project.floors = takeoff["floors_count"]
     project.built_up_area = takeoff["area_per_floor_m2"]
     project.sync_total_area()
+    if active_version_id is not None and hasattr(project, "active_design_version_id"):
+        project.active_design_version_id = int(active_version_id)
     db.session.flush()
 
     return {
@@ -652,5 +660,6 @@ def sync_building_model_to_boq(
         "bbs_rows_synced": len(takeoff["bbs_rows"]),
         "total_steel_kg": takeoff["total_steel_kg"],
         "area_per_floor_m2": takeoff["area_per_floor_m2"],
+        "bim_total_built_up_area_m2": takeoff["bim_total_built_up_area_m2"],
         "floors_count": takeoff["floors_count"],
     }

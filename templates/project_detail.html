@@ -2,198 +2,209 @@
 {% block title %}{{ project.name }} · BuildCost{% endblock %}
 {% block content %}
 <a class="back" href="{{ url_for('index') }}">← All projects</a>
-<div class="project-title">
+
+<div class="project-title dash-header">
   <div>
-    <p class="eyebrow">PROJECT #{{ project.id }} · {{ project.location or "LOCATION NOT SET" }}</p>
+    <div class="actions" style="margin-bottom:4px">
+      <p class="eyebrow" style="margin:0">PROJECT #{{ project.id }} · {{ project.location or "LOCATION NOT SET" }}</p>
+      <span class="badge {{ workflow.completeness_badge_cls }}" title="Overall readiness of BOQ items, rates, and BIM built-up area alignment">{{ workflow.estimate_completeness }}</span>
+    </div>
     <h1>{{ project.name }}</h1>
     <p class="muted">
-      {{ project.building_type }} · {{ project.floors }} floor(s) × {{ "%.2f"|format(totals.area_per_floor) }} m²/floor
+      <strong>{{ project.building_type }}</strong> · {{ project.floors }} floor(s) × {{ "%.2f"|format(totals.area_per_floor) }} m²/floor
       = <strong>{{ "%.2f"|format(totals.total_built_up_area) }} m² total built-up area</strong>
+      {% if workflow.area_sync.has_bim_model and workflow.area_sync.active_ver %}
+        · BIM Rev <strong>v{{ workflow.area_sync.active_ver.version_num }}</strong>
+      {% endif %}
     </p>
   </div>
   <div class="actions">
-    <a class="button primary" href="{{ url_for('project_site_analysis', project_id=project.id) }}">AI BIM Site &amp; Vastu Studio →</a>
-    <a class="button primary" href="{{ url_for('project_floor_planner', project_id=project.id) }}">2D Building Planner &amp; DXF →</a>
-    <a class="button primary" href="{{ url_for('project_services_studio', project_id=project.id) }}">Building Services (MEP &amp; Drainage) →</a>
-    <a class="button primary" href="{{ url_for('project_studio_3d', project_id=project.id) }}">3D BIM &amp; Structural Studio →</a>
-    <a class="button primary" href="{{ url_for('project_cost_bridge', project_id=project.id) }}">Sync BIM to BOQ &amp; BBS →</a>
-    <a class="button primary" href="{{ url_for('project_visualization_studio', project_id=project.id) }}">AR, Render, Animation &amp; AI BIM PDF →</a>
-    <a class="button primary" href="{{ url_for('project_planning', project_id=project.id) }}">Drawing Plan &amp; Cost →</a>
-    <a class="button primary" href="{{ url_for('quantity_estimator', project_id=project.id) }}">IS 1200 Quantity Engine →</a>
-    <a class="button" href="{{ url_for('project_bbs', project_id=project.id) }}">BBS (Steel) →</a>
-    <a class="button" href="{{ url_for('structured_boq', project_id=project.id) }}">Abstract BOQ →</a>
-    <a class="button" href="{{ url_for('project_dxf', project_id=project.id) }}">DXF CAD Import →</a>
-    <a class="button" href="{{ url_for('project_resources', project_id=project.id) }}">Rate Analysis &amp; Resources →</a>
-    <a class="button" href="{{ url_for('forecast', project_id=project.id) }}">ML Cost Forecast →</a>
-    <a class="button" href="{{ url_for('verification_report', project_id=project.id) }}">Verification Audit →</a>
-    <a class="button primary" href="{{ url_for('ai_assistant', project_id=project.id) }}">Chat with AI →</a>
-    <a class="button" href="{{ url_for('edit_project', project_id=project.id) }}">Edit project</a>
-    <a class="button" href="{{ url_for('export_excel', project_id=project.id) }}">Excel report</a>
-    <a class="button" href="{{ url_for('export_pdf', project_id=project.id) }}">PDF report</a>
-    <form class="inline-form" method="post" action="{{ url_for('delete_project', project_id=project.id) }}" data-confirm="Delete this project and all its estimate items?">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <button class="button danger-outline" type="submit">Delete project</button>
-    </form>
+    <a class="button primary" href="{{ workflow.next_stage.primary_url }}" data-loading="Opening..." title="Continue workflow at Stage {{ workflow.next_stage.num }}: {{ workflow.next_stage.title }}">
+      Continue Project: {{ workflow.next_stage.title }} →
+    </a>
+    <a class="button" href="{{ url_for('ai_assistant', project_id=project.id) }}" title="Open Explainable Gemini AI Construction Assistant">
+      ✦ AI Assistant
+    </a>
+    <a class="button" href="{{ url_for('edit_project', project_id=project.id) }}" title="Configure project metadata, markups, and Danger Zone delete">
+      Project Settings
+    </a>
   </div>
 </div>
 
-<div class="metrics">
-  <div class="metric">
-    <span>Measured quantities</span>
-    <strong>₹{{ "{:,.2f}".format(totals.measured_total) }}</strong>
-    <small>From dimensions / direct qty</small>
+<div class="metrics" aria-label="Project cost and area summary">
+  <div class="metric" title="Project floor count × built-up area per floor compared against the active BIM revision.">
+    <span>Built-Up Area &amp; Scope</span>
+    <strong>{{ "%.2f"|format(totals.total_built_up_area) }} m²</strong>
+    <small>
+      {{ project.floors }} floor(s) × {{ "%.2f"|format(totals.area_per_floor) }} m²
+      {% if workflow.area_sync.has_area_mismatch %}
+        · <strong class="warn-text">Sync needed</strong>
+      {% elif workflow.area_sync.has_bim_model %}
+        · Synced with BIM
+      {% endif %}
+    </small>
   </div>
-  <div class="metric">
-    <span>Provisional allowances</span>
-    <strong>₹{{ "{:,.2f}".format(totals.provisional_total) }}</strong>
-    <small>Estimated allowances</small>
-  </div>
-  <div class="metric">
-    <span>Lump-sum items</span>
-    <strong>₹{{ "{:,.2f}".format(totals.lump_sum_total) }}</strong>
-    <small>Fixed / LS packages</small>
-  </div>
-  <div class="metric">
-    <span>Direct items subtotal</span>
+  <div class="metric" title="Sum of Measured quantities, Provisional allowances, and Lump-Sum items before markups and GST.">
+    <span>Direct Construction Cost</span>
     <strong>₹{{ "{:,.2f}".format(totals.subtotal) }}</strong>
-    <small>Measured + Provisional + LS</small>
+    <small>Measured ₹{{ "{:,.0f}".format(totals.measured_total) }} · Prov ₹{{ "{:,.0f}".format(totals.provisional_total) }}</small>
   </div>
-</div>
-
-<div class="metrics">
-  <div class="metric">
-    <span>Contingency · {{ "%.2f"|format(totals.contingency_pct) }}%</span>
-    <strong>₹{{ "{:,.2f}".format(totals.contingency) }}</strong>
-    <small>On direct subtotal</small>
-  </div>
-  <div class="metric">
-    <span>Overheads ({{ "%.2f"|format(totals.overhead_pct) }}%) + Profit ({{ "%.2f"|format(totals.contractor_profit_pct) }}%)</span>
-    <strong>₹{{ "{:,.2f}".format(totals.overheads + totals.contractor_profit) }}</strong>
-    <small>Pre-tax total: ₹{{ "{:,.2f}".format(totals.pre_tax_total) }}</small>
-  </div>
-  <div class="metric">
-    <span>GST · {{ "%.2f"|format(totals.gst_pct) }}%</span>
-    <strong>₹{{ "{:,.2f}".format(totals.gst_amount) }}</strong>
-    <small>Applied on pre-tax total</small>
-  </div>
-  <div class="metric accent">
-    <span>Estimated grand total</span>
+  <div class="metric accent" title="Direct subtotal + Contingency ({{ totals.contingency_pct }}%) + Overheads ({{ totals.overhead_pct }}%) + Profit ({{ totals.contractor_profit_pct }}%) + GST ({{ totals.gst_pct }}%).">
+    <span>Estimated Grand Total</span>
     <strong>₹{{ "{:,.2f}".format(totals.grand_total) }}</strong>
     <small>
       {% if totals.total_built_up_area > 0 %}
-        ₹{{ "{:,.2f}".format(totals.cost_per_sqm) }} / m² ({{ "%.2f"|format(totals.total_built_up_area) }} m²)
+        ₹{{ "{:,.2f}".format(totals.cost_per_sqm) }} / m² (incl. markups &amp; GST)
       {% else %}
         Set built-up area for cost / m²
       {% endif %}
     </small>
   </div>
+  <div class="metric" title="Completed workflow stages and pricing readiness across BOQ line items.">
+    <span>Estimate Completeness</span>
+    <strong>{{ workflow.completed_count }} / {{ workflow.total_stages }} Modules</strong>
+    <small>{{ workflow.counts['items'] }} BOQ item(s) · {{ workflow.counts['priced'] }} priced · {{ workflow.progress_pct }}% workflow</small>
+  </div>
 </div>
 
-<section class="panel">
+<section class="panel progress-panel" aria-label="Project workflow progress">
   <div class="section-head" style="margin-top:0">
-    <h2>Markup & tax settings</h2>
-    <span class="muted small">Configurable percentages stored per project</span>
+    <div>
+      <h2 style="margin-bottom:4px">Project Workflow Progress ({{ workflow.progress_pct }}%)</h2>
+      <p class="small muted">Follow the 8 structured engineering stages in sequence, or jump directly to any module below.</p>
+    </div>
+    <span class="badge {{ workflow.completeness_badge_cls }}">Next Recommended: {{ workflow.next_stage.num }}. {{ workflow.next_stage.title }}</span>
   </div>
-  <form method="post" action="{{ url_for('update_project_settings', project_id=project.id) }}" class="mini-grid">
+  <progress class="workflow-progress" max="100" value="{{ workflow.progress_pct }}">{{ workflow.progress_pct }}%</progress>
+  <div class="progress-chips">
+    {% for mod in workflow.modules %}
+    <a class="progress-chip status-{{ mod.status }}" href="{{ mod.primary_url }}" title="{{ mod.title }} — {{ mod.status_label }}">
+      <span class="chip-state" aria-hidden="true">{{ "✓" if mod.status == "complete" else ("◔" if mod.status == "in_progress" else "○") }}</span>
+      <span>{{ mod.num }}. {{ mod.title }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+
+{% if workflow.area_sync.has_bim_model %}
+<section class="panel sync-panel {{ 'is-mismatch' if workflow.area_sync.has_area_mismatch else 'is-synced' }}" id="area-sync-panel">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <div class="actions" style="margin-bottom:4px">
+        <p class="eyebrow" style="margin:0">BUILT-UP AREA &amp; DESIGN REVISION SYNCHRONIZATION</p>
+        <span class="badge {{ 'provisional' if workflow.area_sync.has_area_mismatch else 'add' }}">
+          {{ "Area Mismatch Detected" if workflow.area_sync.has_area_mismatch else "Synchronized with Design Revision ✓" }}
+        </span>
+      </div>
+      <h2 style="margin-bottom:4px">
+        Source of Truth: BIM Revision v{{ workflow.area_sync.active_ver.version_num }} ({{ workflow.area_sync.active_ver.design_status|title }})
+      </h2>
+      <p class="small muted">
+        Project Summary: <strong>{{ workflow.area_sync.project_floors }} floors × {{ "%.2f"|format(workflow.area_sync.project_per_floor_bua) }} m² = {{ "%.2f"|format(workflow.area_sync.project_total_bua) }} m²</strong>
+        vs. Selected BIM Built-Up Area: <strong>{{ workflow.area_sync.bim_floors }} floors × {{ "%.2f"|format(workflow.area_sync.bim_per_floor_bua) }} m² = {{ "%.2f"|format(workflow.area_sync.bim_total_bua) }} m²</strong>
+        (IS 3861 Plinth: {{ "%.2f"|format(workflow.area_sync.bim_total_plinth) }} m², FAR: {{ "%.2f"|format(workflow.area_sync.bim_far) }}).
+      </p>
+    </div>
+  </div>
+  <form method="post" action="{{ url_for('project_sync_revision', project_id=project.id) }}" class="form-grid" data-loading-form="Synchronizing revision &amp; quantities...">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <label>Contingency (%)
-      <input type="number" name="contingency_pct" min="0" max="100" step="0.01" value="{{ totals.contingency_pct }}" required>
+    <input type="hidden" name="next" value="{{ url_for('project_detail', project_id=project.id) }}">
+    <label>Selected Design Revision (Source of Truth)
+      <select name="version_id">
+        {% for v in workflow.area_sync.versions %}
+        <option value="{{ v.id }}" {% if workflow.area_sync.active_ver and v.id == workflow.area_sync.active_ver.id %}selected{% endif %}>
+          v{{ v.version_num }} · {{ v.design_status|title }} ({{ v.created_at.strftime('%Y-%m-%d %H:%M') if v.created_at else '' }})
+        </option>
+        {% endfor %}
+      </select>
     </label>
-    <label>Overheads (%)
-      <input type="number" name="overhead_pct" min="0" max="100" step="0.01" value="{{ totals.overhead_pct }}" required>
-    </label>
-    <label>Contractor profit (%)
-      <input type="number" name="contractor_profit_pct" min="0" max="100" step="0.01" value="{{ totals.contractor_profit_pct }}" required>
-    </label>
-    <label>GST (%)
-      <input type="number" name="gst_pct" min="0" max="100" step="0.01" value="{{ totals.gst_pct }}" required>
-    </label>
-    <div style="grid-column:1/-1">
-      <button class="button" type="submit">Update percentages</button>
+    <div class="stack" style="justify-content:center;gap:6px">
+      <label class="check-inline">
+        <input type="checkbox" name="confirm_sync" value="1" required>
+        <span>Confirm using this revision as Built-Up Area source of truth</span>
+      </label>
+      <label class="check-inline">
+        <input type="checkbox" name="sync_quantities" value="1" {% if workflow.area_sync.has_synced_bim %}checked{% endif %}>
+        <span>Recalculate dependent BIM quantities, BBS &amp; BOQ (replaces previous synced rows without duplicates)</span>
+      </label>
+    </div>
+    <div class="full actions">
+      <button type="submit" class="button primary">Confirm &amp; Sync Revision to Project →</button>
+      <a class="button" href="{{ url_for('project_floor_planner', project_id=project.id) }}">Open 2D Floor Planner</a>
+      <a class="button" href="{{ url_for('project_cost_bridge', project_id=project.id) }}">Open Full Cost Bridge</a>
     </div>
   </form>
 </section>
+{% endif %}
 
-<div class="two-col">
-  <section class="panel">
-    <h2>Add estimate item</h2>
-    <p class="muted small">Classify items as Measured, Provisional, or Lump-Sum. Measured items can use No. × L × B × D or direct quantity.</p>
-    <form method="post" action="{{ url_for('add_item', project_id=project.id) }}" class="stack" id="add-item-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <label>Description
-        <input name="description" maxlength="200" placeholder="e.g. Brick masonry in superstructure" required>
-      </label>
-      <div class="form-grid">
-        <label>Item type
-          <select name="item_type" id="add-item-type">
-            {% for itype in item_types %}
-            <option value="{{ itype }}">{{ itype }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Category
-          <select name="category">
-            {% for cat in categories %}
-            <option value="{{ cat }}">{{ cat }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Work section
-          <select name="work_section">
-            <option value="">Auto-classify from category</option>
-            {% for ws in work_sections %}
-            <option value="{{ ws }}">{{ ws }}</option>
-            {% endfor %}
-          </select>
-        </label>
-      </div>
-      <div class="breakdown-box" id="add-breakdown-box">
-        <span class="small muted"><strong>Optional measurement breakdown</strong> (leave blank to enter Quantity directly)</span>
-        <div class="mini-grid" style="margin-top:8px">
-          <label>Nos<input type="number" name="nos" min="0" step="0.01" placeholder="1" class="dim-input"></label>
-          <label>Length<input type="number" name="length" min="0" step="0.001" placeholder="m" class="dim-input"></label>
-          <label>Breadth<input type="number" name="breadth" min="0" step="0.001" placeholder="m" class="dim-input"></label>
-          <label>Depth/Ht<input type="number" name="depth" min="0" step="0.001" placeholder="m" class="dim-input"></label>
+<section style="margin:24px 0">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>Project Engineering &amp; BIM Modules</h2>
+      <span class="small muted">Eight organized workflow stages from empty site setup through verified reports.</span>
+    </div>
+  </div>
+  <div class="workflow-grid">
+    {% for mod in workflow.modules %}
+    <article class="panel workflow-card status-{{ mod.status }}" title="{{ mod.tooltip }}">
+      <div class="workflow-head">
+        <div class="workflow-id">
+          <span class="workflow-icon" aria-hidden="true">
+            {% if mod.icon == "site" %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 19 21 12 17 5 21 12 2"/></svg>
+            {% elif mod.icon == "design" %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v9"/></svg>
+            {% elif mod.icon == "bim3d" %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>
+            {% elif mod.icon == "mep" %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+            {% elif mod.icon == "qty" %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h12"/><circle cx="19" cy="18" r="2"/></svg>
+            {% elif mod.icon == "cost" %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4h12M6 9h12M9 4c3 0 5 2 5 5s-2 5-5 5l6 6"/></svg>
+            {% elif mod.icon == "validate" %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            {% else %}
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            {% endif %}
+          </span>
+          <div>
+            <span class="small muted">STAGE {{ "%02d"|format(mod.num) }}</span>
+            <h3>{{ mod.title }}</h3>
+          </div>
         </div>
+        <span class="badge {{ 'add' if mod.status == 'complete' else ('provisional' if mod.status == 'in_progress' else '') }}">
+          {{ mod.status_label }}
+        </span>
       </div>
-      <div class="form-grid">
-        <label>Unit
-          <select name="unit" id="add-unit">
-            {% for u in units %}
-            <option value="{{ u }}">{{ u }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Quantity
-          <input type="number" name="quantity" id="add-quantity" min="0" step="0.0001" placeholder="Auto or direct qty" required>
-        </label>
-        <label>Rate (₹)
-          <input type="number" name="rate" min="0" step="0.01" required>
-        </label>
-        <label>Notes (optional)
-          <input name="measurement_notes" maxlength="250" placeholder="e.g. Ground floor external walls">
-        </label>
+      <p class="small muted">{{ mod.description }}</p>
+      <div class="workflow-stat">{{ mod.stat }}</div>
+      <div class="workflow-actions">
+        <a class="button primary" href="{{ mod.primary_url }}" data-loading="Opening...">{{ mod.primary_label }}</a>
+        {% if mod.secondary_links %}
+        <div class="workflow-secondary">
+          {% for sl in mod.secondary_links %}
+          <a class="chip-link" href="{{ sl.url }}">{{ sl.label }}</a>
+          {% endfor %}
+        </div>
+        {% endif %}
       </div>
-      <button class="button primary" type="submit">Add item</button>
-    </form>
-  </section>
+    </article>
+    {% endfor %}
+  </div>
+</section>
 
-  <section class="panel">
-    <h2>Import measurements from Excel</h2>
-    <p class="muted small">Upload an <code>.xlsx</code> file. Required headings: <strong>Description, Category, Unit, Quantity, Rate</strong>. Optional headings: <strong>Item Type, Nos, Length, Breadth, Depth, Notes</strong>.</p>
-    <form method="post" enctype="multipart/form-data" action="{{ url_for('import_excel', project_id=project.id) }}" class="stack">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <input type="file" name="measurement_file" accept=".xlsx" required>
-      <button class="button" type="submit">Import Excel sheet</button>
-    </form>
-    <p class="small"><a href="{{ url_for('static', filename='sample_measurements.xlsx') }}">Download sample Excel template</a></p>
-    <div class="note"><strong>Next:</strong> Use the cost scenario page to test how rate variations affect total cost and ₹/m².</div>
-    <a class="button" href="{{ url_for('forecast', project_id=project.id) }}">Open cost scenarios →</a>
-  </section>
-</div>
-
-<section class="panel">
-  <div class="section-head"><h2>Detailed estimate / BOQ items</h2><span class="muted">{{ project.items|length }} item(s)</span></div>
+<section class="panel" id="boq-workspace">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>Detailed Estimate / BOQ Items</h2>
+      <span class="muted small">{{ project.items|length }} item(s) · Measured + Provisional + Lump-Sum breakdown</span>
+    </div>
+    <div class="actions">
+      <a class="button" href="{{ url_for('structured_boq', project_id=project.id) }}">Abstract BOQ View →</a>
+      <a class="button" href="{{ url_for('project_resources', project_id=project.id) }}">Material &amp; Labour Schedule →</a>
+    </div>
+  </div>
   {% if project.items %}
   <div class="table-wrap">
     <table>
@@ -269,8 +280,111 @@
     </table>
   </div>
   {% else %}
-  <p class="muted">No estimate items yet. Add an item or import your Excel measurement sheet.</p>
+  <p class="muted">No estimate items yet. Use the Quantity Estimation module, Sync BIM to BOQ, or add/import items below.</p>
   {% endif %}
+</section>
+
+<div class="two-col" style="margin-bottom:20px">
+  <section class="panel">
+    <h2>Quick Manual BOQ Item Entry</h2>
+    <p class="muted small">Classify items as Measured, Provisional, or Lump-Sum. Measured items support No. × L × B × D or direct quantity.</p>
+    <form method="post" action="{{ url_for('add_item', project_id=project.id) }}" class="stack" id="add-item-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Description
+        <input name="description" maxlength="200" placeholder="e.g. Brick masonry in superstructure" required>
+      </label>
+      <div class="form-grid">
+        <label>Item type
+          <select name="item_type" id="add-item-type">
+            {% for itype in item_types %}
+            <option value="{{ itype }}">{{ itype }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Category
+          <select name="category">
+            {% for cat in categories %}
+            <option value="{{ cat }}">{{ cat }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Work section
+          <select name="work_section">
+            <option value="">Auto-classify from category</option>
+            {% for ws in work_sections %}
+            <option value="{{ ws }}">{{ ws }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <div class="breakdown-box" id="add-breakdown-box">
+        <span class="small muted"><strong>Optional measurement breakdown</strong> (leave blank to enter Quantity directly)</span>
+        <div class="mini-grid" style="margin-top:8px">
+          <label>Nos<input type="number" name="nos" min="0" step="0.01" placeholder="1" class="dim-input"></label>
+          <label>Length<input type="number" name="length" min="0" step="0.001" placeholder="m" class="dim-input"></label>
+          <label>Breadth<input type="number" name="breadth" min="0" step="0.001" placeholder="m" class="dim-input"></label>
+          <label>Depth/Ht<input type="number" name="depth" min="0" step="0.001" placeholder="m" class="dim-input"></label>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label>Unit
+          <select name="unit" id="add-unit">
+            {% for u in units %}
+            <option value="{{ u }}">{{ u }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Quantity
+          <input type="number" name="quantity" id="add-quantity" min="0" step="0.0001" placeholder="Auto or direct qty" required>
+        </label>
+        <label>Rate (₹)
+          <input type="number" name="rate" min="0" step="0.01" required>
+        </label>
+        <label>Notes (optional)
+          <input name="measurement_notes" maxlength="250" placeholder="e.g. Ground floor external walls">
+        </label>
+      </div>
+      <button class="button primary" type="submit">Add item</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>Import Measurements from Excel</h2>
+    <p class="muted small">Upload an <code>.xlsx</code> file. Required headings: <strong>Description, Category, Unit, Quantity, Rate</strong>. Optional headings: <strong>Item Type, Nos, Length, Breadth, Depth, Notes</strong>.</p>
+    <form method="post" enctype="multipart/form-data" action="{{ url_for('import_excel', project_id=project.id) }}" class="stack" data-loading-form="Importing workbook...">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="file" name="measurement_file" accept=".xlsx" required>
+      <button class="button" type="submit">Import Excel sheet</button>
+    </form>
+    <p class="small"><a href="{{ url_for('static', filename='sample_measurements.xlsx') }}">Download sample Excel template</a></p>
+    <div class="note"><strong>Cost Sensitivity &amp; ML Benchmark:</strong> Explore how cement, steel, and rate variations impact total project cost inside Cost Estimation &amp; Validation.</div>
+    <a class="button" href="{{ url_for('forecast', project_id=project.id) }}">Open ML Cost Forecasting →</a>
+  </section>
+</div>
+
+<section class="panel" id="markup-settings">
+  <div class="section-head" style="margin-top:0">
+    <h2>Markup &amp; Tax Settings</h2>
+    <span class="muted small">Configurable percentages stored per project</span>
+  </div>
+  <form method="post" action="{{ url_for('update_project_settings', project_id=project.id) }}" class="mini-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Contingency (%)
+      <input type="number" name="contingency_pct" min="0" max="100" step="0.01" value="{{ totals.contingency_pct }}" required>
+    </label>
+    <label>Overheads (%)
+      <input type="number" name="overhead_pct" min="0" max="100" step="0.01" value="{{ totals.overhead_pct }}" required>
+    </label>
+    <label>Contractor profit (%)
+      <input type="number" name="contractor_profit_pct" min="0" max="100" step="0.01" value="{{ totals.contractor_profit_pct }}" required>
+    </label>
+    <label>GST (%)
+      <input type="number" name="gst_pct" min="0" max="100" step="0.01" value="{{ totals.gst_pct }}" required>
+    </label>
+    <div style="grid-column:1/-1">
+      <button class="button" type="submit">Update percentages</button>
+    </div>
+  </form>
 </section>
 
 <script src="{{ url_for('static', filename='js/item_form.js') }}"></script>

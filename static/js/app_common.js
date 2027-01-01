@@ -169,6 +169,45 @@
       updatePwChecklist();
     }
 
+    // Account menu dropdown (Profile, Password & Logout)
+    var acctBtn = document.getElementById("account-menu-btn");
+    var acctDrop = document.getElementById("account-dropdown");
+    if (acctBtn && acctDrop) {
+      var closeAcct = function () {
+        acctDrop.classList.remove("is-open");
+        acctBtn.setAttribute("aria-expanded", "false");
+      };
+      acctBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var open = acctDrop.classList.toggle("is-open");
+        acctBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+      document.addEventListener("click", function (e) {
+        if (!acctDrop.contains(e.target) && e.target !== acctBtn) {
+          closeAcct();
+        }
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && acctDrop.classList.contains("is-open")) {
+          closeAcct();
+          acctBtn.focus();
+        }
+      });
+    }
+
+    // Loading state feedback on forms and heavy workflow actions
+    document.querySelectorAll("form[data-loading-form]").forEach(function (frm) {
+      frm.addEventListener("submit", function () {
+        if (typeof frm.checkValidity === "function" && !frm.checkValidity()) return;
+        var btn = frm.querySelector('button[type="submit"]');
+        if (btn && !btn.classList.contains("is-loading")) {
+          btn.classList.add("is-loading");
+          btn.setAttribute("data-orig-text", btn.textContent);
+          btn.textContent = frm.getAttribute("data-loading-form") || "Processing...";
+        }
+      });
+    });
+
     // Live dashboard project filter (CSP-safe)
     var projFilter = document.getElementById("project-filter");
     var projGrid = document.getElementById("project-grid");

@@ -57,9 +57,31 @@
     <input name="gst_pct" type="number" min="0" max="100" step="0.01" value="{{ gst_val }}" required>
   </label>
   <div class="full actions">
-    <button class="button primary" type="submit">{{ "Save changes →" if is_edit else "Create project →" }}</button>
+    <button class="button primary" type="submit">{{ "Save project settings →" if is_edit else "Create project →" }}</button>
     <a class="button" href="{{ url_for('project_detail', project_id=project.id) if is_edit else url_for('index') }}">Cancel</a>
   </div>
 </form>
+
+{% if is_edit %}
+<section class="panel danger-zone">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2>Danger Zone · Delete Project</h2>
+      <p class="small muted">Permanently delete this project along with all BOQ items, Measurement Book rows, BBS bars, Rate Analyses, saved BIM revisions, and uploaded drawings.</p>
+    </div>
+  </div>
+  <form id="delete-project-form" method="post" action="{{ url_for('delete_project', project_id=project.id) }}" class="stack"
+        data-confirm="Delete project '{{ project.name|e }}' and all its engineering &amp; estimate records permanently?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="check-inline">
+      <input type="checkbox" id="confirm-delete-chk" required>
+      <span>I confirm permanent deletion of <strong>{{ project.name }}</strong> (this action cannot be undone).</span>
+    </label>
+    <div class="actions">
+      <button class="button danger-outline" type="submit">Delete project permanently</button>
+    </div>
+  </form>
+</section>
+{% endif %}
 
 {% endblock %}

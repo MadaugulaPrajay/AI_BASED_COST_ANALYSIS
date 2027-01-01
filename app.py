@@ -303,6 +303,7 @@ class Project(db.Model):
     # Built-up area per floor in m2 (column name retained for backwards compatibility with v1 DBs).
     built_up_area = db.Column(db.Float, default=0.0, nullable=False)
     total_built_up_area = db.Column(db.Float, default=0.0, nullable=False)
+    active_design_version_id = db.Column(db.Integer, nullable=True)
     contingency_pct = db.Column(db.Float, default=3.0, nullable=False)
     overhead_pct = db.Column(db.Float, default=5.0, nullable=False)
     contractor_profit_pct = db.Column(db.Float, default=10.0, nullable=False)
@@ -1250,6 +1251,7 @@ def ensure_schema() -> None:
                 "owner_id": "ALTER TABLE project ADD COLUMN owner_id INTEGER",
                 "is_demo": "ALTER TABLE project ADD COLUMN is_demo BOOLEAN NOT NULL DEFAULT 0",
                 "total_built_up_area": "ALTER TABLE project ADD COLUMN total_built_up_area FLOAT",
+                "active_design_version_id": "ALTER TABLE project ADD COLUMN active_design_version_id INTEGER",
                 "contingency_pct": "ALTER TABLE project ADD COLUMN contingency_pct FLOAT NOT NULL DEFAULT 3.0",
                 "overhead_pct": "ALTER TABLE project ADD COLUMN overhead_pct FLOAT NOT NULL DEFAULT 5.0",
                 "contractor_profit_pct": "ALTER TABLE project ADD COLUMN contractor_profit_pct FLOAT NOT NULL DEFAULT 0.0",
@@ -2896,20 +2898,445 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash(str(exc), "error")
         return redirect(url_for("project_detail", project_id=project.id))
 
+    def _version_has_geometry(ver: BuildingModelVersion | None) -> bool:
+        if not ver or not ver.model_json or ver.model_json == "{}":
+            return False
+        try:
+            raw = json.loads(ver.model_json)
+            return bool((raw.get("rooms") or []) or (raw.get("slabs") or []))
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            return False
+
+    def _compute_project_workflow_state(project_obj: Project, totals: dict) -> dict:
+        versions, active_ver, latest_survey, bm = _resolve_planner_revision(project_obj)
+        layout_versions = [v for v in versions if _version_has_geometry(v)]
+        latest_vastu = VastuAssessment.query.filter_by(project_id=project_obj.id).order_by(VastuAssessment.id.desc()).first()
+        latest_plan = BuildingServicesPlan.query.filter_by(project_id=project_obj.id).order_by(BuildingServicesPlan.id.desc()).first()
+        has_dxf = DxfImportBatch.query.filter_by(project_id=project_obj.id).count() > 0
+        has_planning = DrawingPlanBatch.query.filter_by(project_id=project_obj.id).count() > 0
+        has_vis = VisualizationJob.query.filter_by(project_id=project_obj.id).count() > 0
+        has_design_files = DesignFile.query.filter_by(project_id=project_obj.id).count() > 0
+
+        items_list = list(project_obj.items or [])
+        measured_cnt = sum(1 for it in items_list if (it.item_type or "Measured") == "Measured")
+        priced_cnt = sum(1 for it in items_list if float(it.rate or 0.0) > 0)
+        unpriced_cnt = sum(1 for it in items_list if float(it.quantity or 0.0) > 0 and float(it.rate or 0.0) <= 0)
+        mb_cnt = sum(len(it.measurement_rows or []) for it in items_list)
+        bbs_cnt = len(project_obj.bbs_rows or [])
+        ra_cnt = sum(1 for it in items_list if it.rate_analysis is not None)
+        has_synced_bim = any(
+            "[AI_BIM_SYNC]" in ((it.description or "") + (it.measurement_notes or ""))
+            for it in items_list
+        )
+
+        has_bim_model = bool(active_ver and (bm.rooms or bm.slabs))
+        max_cov = float(latest_survey.max_ground_coverage_pct if latest_survey else 60.0)
+        max_far = float(latest_survey.max_far if latest_survey else 2.0)
+
+        bim_floors = len(bm.floors) if has_bim_model else 0
+        bim_total_bua = 0.0
+        bim_per_floor_bua = 0.0
+        bim_total_plinth = 0.0
+        bim_carpet_area = 0.0
+        bim_far = 0.0
+        if has_bim_model:
+            try:
+                ab = compute_model_area_breakdown(bm, max_far=max_far, max_coverage_pct=max_cov)
+                bim_total_bua = round(float(ab["total_built_up_area"]), 2)
+                bim_per_floor_bua = round(bim_total_bua / max(1, bim_floors), 2)
+                bim_total_plinth = round(float(ab["total_plinth_area"]), 2)
+                bim_carpet_area = round(float(ab["total_carpet_area"]), 2)
+                bim_far = float(ab["achieved_far"])
+            except ValueError:
+                has_bim_model = False
+
+        proj_floors = int(project_obj.floors or 0)
+        proj_per_floor = round(float(totals.get("area_per_floor", 0.0) or 0.0), 2)
+        proj_total_bua = round(float(totals.get("total_built_up_area", 0.0) or 0.0), 2)
+        area_delta = round(bim_total_bua - proj_total_bua, 2) if has_bim_model else 0.0
+        has_area_mismatch = bool(
+            has_bim_model and (abs(area_delta) > 0.25 or proj_floors != bim_floors)
+        )
+        revision_outdated = bool(
+            layout_versions and active_ver and active_ver.id != layout_versions[0].id
+        )
+
+        area_sync = {
+            "versions": layout_versions,
+            "active_ver": active_ver,
+            "latest_ver": layout_versions[0] if layout_versions else None,
+            "has_bim_model": has_bim_model,
+            "bim_floors": bim_floors,
+            "bim_per_floor_bua": bim_per_floor_bua,
+            "bim_total_bua": bim_total_bua,
+            "bim_total_plinth": bim_total_plinth,
+            "bim_carpet_area": bim_carpet_area,
+            "bim_far": bim_far,
+            "project_floors": proj_floors,
+            "project_per_floor_bua": proj_per_floor,
+            "project_total_bua": proj_total_bua,
+            "area_delta_m2": area_delta,
+            "has_area_mismatch": has_area_mismatch,
+            "revision_outdated": revision_outdated,
+            "has_synced_bim": has_synced_bim,
+        }
+
+        s1_done = bool(latest_survey)
+        s1_prog = bool(has_planning and not s1_done)
+        s2_done = bool(has_bim_model)
+        s2_prog = bool(has_dxf and not s2_done)
+        s3_done = bool(has_bim_model and (bm.columns or bm.walls or bm.slabs))
+        s4_done = bool(latest_plan)
+        s5_done = bool((mb_cnt > 0 or bbs_cnt > 0) and measured_cnt > 0)
+        s5_prog = bool(len(items_list) > 0 and not s5_done)
+        s6_done = bool(len(items_list) > 0 and priced_cnt > 0 and unpriced_cnt == 0 and ra_cnt > 0)
+        s6_prog = bool((len(items_list) > 0 and not s6_done) or ra_cnt > 0)
+        s7_done = bool(len(items_list) > 0 and unpriced_cnt == 0 and not has_area_mismatch and float(totals.get("grand_total", 0.0) or 0.0) > 0)
+        s7_prog = bool(len(items_list) > 0 and not s7_done)
+        s8_done = bool((len(items_list) > 0 and float(totals.get("grand_total", 0.0) or 0.0) > 0) or has_design_files or has_vis)
+        s8_prog = bool(has_bim_model and not s8_done)
+
+        def _st(done: bool, prog: bool = False) -> tuple[str, str]:
+            if done:
+                return "complete", "Completed"
+            if prog:
+                return "in_progress", "In Progress"
+            return "pending", "Pending"
+
+        st1 = _st(s1_done, s1_prog)
+        st2 = _st(s2_done, s2_prog)
+        st3 = _st(s3_done, False)
+        st4 = _st(s4_done, False)
+        st5 = _st(s5_done, s5_prog)
+        st6 = _st(s6_done, s6_prog)
+        st7 = _st(s7_done, s7_prog)
+        st8 = _st(s8_done, s8_prog)
+
+        modules = [
+            {
+                "id": "site_planning",
+                "num": 1,
+                "icon": "site",
+                "title": "Site & Project Planning",
+                "description": "Define plot geometry, setbacks, coverage limits, Vastu layout, and drawing-based schedules.",
+                "tooltip": "Plot boundaries, municipal setbacks, Indian/Telugu Vastu assessment & construction sequence.",
+                "status": st1[0],
+                "status_label": st1[1],
+                "stat": (
+                    f"{latest_survey.plot_length_m:.1f}×{latest_survey.plot_width_m:.1f} m · Vastu {'Saved' if latest_vastu else 'Optional'}"
+                    if latest_survey
+                    else ("Drawing plan ready" if has_planning else "Plot metrics & Vastu not set yet")
+                ),
+                "primary_label": "Open Site & Vastu Studio →",
+                "primary_url": url_for("project_site_analysis", project_id=project_obj.id),
+                "secondary_links": [
+                    {"label": "Drawing Plan & Schedule", "url": url_for("project_planning", project_id=project_obj.id)},
+                ],
+            },
+            {
+                "id": "architectural_design",
+                "num": 2,
+                "icon": "design",
+                "title": "Architectural Design",
+                "description": "Generate and edit 2D floor plans, track Plinth/Carpet/Built-Up area revisions, and export CAD.",
+                "tooltip": "Editable room layout revisions (v1, v2...) separating Carpet, IS 3861 Plinth, Built-Up & FAR.",
+                "status": st2[0],
+                "status_label": st2[1],
+                "stat": (
+                    f"Rev v{active_ver.version_num} · {len(bm.rooms)} rooms · {bim_total_bua:.2f} m² BUA"
+                    if has_bim_model and active_ver
+                    else ("CAD DXF imported" if has_dxf else "No 2D floor plan generated yet")
+                ),
+                "primary_label": "Open 2D Floor Planner →",
+                "primary_url": url_for("project_floor_planner", project_id=project_obj.id),
+                "secondary_links": [
+                    {"label": "Import AutoCAD DXF", "url": url_for("project_dxf", project_id=project_obj.id)},
+                ],
+            },
+            {
+                "id": "bim_structural",
+                "num": 3,
+                "icon": "bim3d",
+                "title": "3D BIM & Structural Modelling",
+                "description": "Inspect the interactive 3D building, run IS 456/875/1893 preliminary checks, and export IFC4 / GLB.",
+                "tooltip": "Conceptual structural sizing (IS 456/875/1893), IFC4 BIM export, plus AR/Render studio.",
+                "status": st3[0],
+                "status_label": st3[1],
+                "stat": (
+                    f"{len(bm.columns)} cols · {len(bm.walls)} walls · {len(bm.slabs)} slabs"
+                    if s3_done
+                    else "Waiting for 2D architectural layout"
+                ),
+                "primary_label": "Open 3D & Structural Studio →",
+                "primary_url": url_for("project_studio_3d", project_id=project_obj.id),
+                "secondary_links": (
+                    [
+                        {"label": "AR, Render & 4-Phase Animation", "url": url_for("project_visualization_studio", project_id=project_obj.id)},
+                        {"label": "Export IFC4 (.ifc)", "url": url_for("project_studio_3d_ifc", project_id=project_obj.id)},
+                    ]
+                    if s3_done
+                    else [{"label": "AR, Render & Animation", "url": url_for("project_visualization_studio", project_id=project_obj.id)}]
+                ),
+            },
+            {
+                "id": "building_services",
+                "num": 4,
+                "icon": "mep",
+                "title": "Building Services (MEP)",
+                "description": "Size water UGT/OHT/pumps, electrical connected & demand kW/kVA, sewage stacks, and RWH.",
+                "tooltip": "Preliminary IS 1172 water demand, Three-Phase DB sizing, IS 2470 septic & stormwater runoff.",
+                "status": st4[0],
+                "status_label": st4[1],
+                "stat": (
+                    f"Occupancy {latest_plan.occupancy_count} · {latest_plan.lpcd_rate:.0f} LPCD saved"
+                    if latest_plan
+                    else "MEP water, electrical & drainage not calculated yet"
+                ),
+                "primary_label": "Open MEP Services →",
+                "primary_url": url_for("project_services_studio", project_id=project_obj.id),
+                "secondary_links": [],
+            },
+            {
+                "id": "quantity_bbs",
+                "num": 5,
+                "icon": "qty",
+                "title": "Quantity Estimation & BBS",
+                "description": "Compute IS 1200 Measurement Book takeoffs, IS 2502 Bar Bending Schedules, or import Excel.",
+                "tooltip": "Deterministic No. × L × B × D Measurement Book & d²/162 Bar Bending Schedule.",
+                "status": st5[0],
+                "status_label": st5[1],
+                "stat": f"{mb_cnt} MB row(s) · {bbs_cnt} BBS entry(s) · {measured_cnt} measured item(s)",
+                "primary_label": "Open IS 1200 Quantity Engine →",
+                "primary_url": url_for("quantity_estimator", project_id=project_obj.id),
+                "secondary_links": [
+                    {"label": "Bar Bending Schedule (BBS)", "url": url_for("project_bbs", project_id=project_obj.id)},
+                    {"label": "Manual & Excel Entry", "url": "#boq-workspace"},
+                    {"label": "Sync BIM Quantities", "url": url_for("project_cost_bridge", project_id=project_obj.id)},
+                ],
+            },
+            {
+                "id": "cost_boq",
+                "num": 6,
+                "icon": "cost",
+                "title": "Cost Estimation & BOQ",
+                "description": "Apply material/labour Rate Analysis, AP SOR or market rates, markups, and view Structured BOQ.",
+                "tooltip": "Resource-based unit rate costing, Substructure/Superstructure Abstract BOQ, and ML scenarios.",
+                "status": st6[0],
+                "status_label": st6[1],
+                "stat": (
+                    f"{len(items_list)} BOQ item(s) · {ra_cnt} rate-analysed"
+                    if items_list
+                    else "No BOQ items priced yet"
+                ),
+                "primary_label": "Open Structured BOQ →",
+                "primary_url": url_for("structured_boq", project_id=project_obj.id),
+                "secondary_links": [
+                    {"label": "Rate Analysis & AP SOR", "url": url_for("project_resources", project_id=project_obj.id)},
+                    {"label": "BIM Cost Bridge", "url": url_for("project_cost_bridge", project_id=project_obj.id)},
+                    {"label": "ML Cost Forecast", "url": url_for("forecast", project_id=project_obj.id)},
+                    {"label": "Markup & Tax Settings", "url": "#markup-settings"},
+                ],
+            },
+            {
+                "id": "validation",
+                "num": 7,
+                "icon": "validate",
+                "title": "Project Validation",
+                "description": "Audit arithmetic consistency, IS 1200 rounding rules, built-up area sync, and ML benchmarks.",
+                "tooltip": "Cross-checks BOQ totals, unpriced items, G+2 benchmark accuracy, and BIM area consistency.",
+                "status": st7[0],
+                "status_label": st7[1],
+                "stat": (
+                    "Built-up area sync needed"
+                    if has_area_mismatch
+                    else (f"{unpriced_cnt} unpriced item(s) need rates" if unpriced_cnt else ("Ready for audit" if items_list else "Add BOQ items to audit"))
+                ),
+                "primary_label": "Run Verification Audit →",
+                "primary_url": url_for("verification_report", project_id=project_obj.id),
+                "secondary_links": [
+                    {"label": "ML Benchmark Check", "url": url_for("forecast", project_id=project_obj.id)},
+                    {"label": "Area Sync Check", "url": "#area-sync-panel" if has_bim_model else url_for("project_floor_planner", project_id=project_obj.id)},
+                ],
+            },
+            {
+                "id": "reports",
+                "num": 8,
+                "icon": "reports",
+                "title": "Reports & Export",
+                "description": "Download BOQ PDF/Excel, Master AI BIM PDF, 7-Sheet BIM Workbook, and AR/Render visuals.",
+                "tooltip": "Export audit-ready PDF & multi-sheet Excel deliverables cleanly sanitized for Excel.",
+                "status": st8[0],
+                "status_label": st8[1],
+                "stat": f"{len(project_obj.design_files or [])} BIM export(s) · BOQ PDF & Excel ready",
+                "primary_label": "Download BOQ PDF →",
+                "primary_url": url_for("export_pdf", project_id=project_obj.id),
+                "secondary_links": [
+                    {"label": "BOQ Excel (.xlsx)", "url": url_for("export_excel", project_id=project_obj.id)},
+                    {"label": "AI BIM Master PDF", "url": url_for("project_ai_bim_pdf", project_id=project_obj.id)},
+                    {"label": "7-Sheet BIM Excel", "url": url_for("project_ai_bim_excel", project_id=project_obj.id)},
+                    {"label": "Visualization & AR Studio", "url": url_for("project_visualization_studio", project_id=project_obj.id)},
+                ],
+            },
+        ]
+
+        completed_count = sum(1 for m in modules if m["status"] == "complete")
+        progress_pct = int(round((completed_count / len(modules)) * 100))
+        next_stage = next((m for m in modules if m["status"] != "complete"), modules[-1])
+
+        if not items_list and completed_count == 0:
+            completeness_label = "Not Started"
+            completeness_cls = ""
+        elif has_area_mismatch:
+            completeness_label = "Area Sync Required"
+            completeness_cls = "provisional"
+        elif items_list and unpriced_cnt > 0:
+            completeness_label = f"In Progress ({unpriced_cnt} unpriced)"
+            completeness_cls = "provisional"
+        elif items_list and completed_count >= 5 and unpriced_cnt == 0:
+            completeness_label = "Complete & Priced"
+            completeness_cls = "add"
+        else:
+            completeness_label = f"In Progress ({completed_count}/8 modules)"
+            completeness_cls = ""
+
+        return {
+            "modules": modules,
+            "completed_count": completed_count,
+            "total_stages": len(modules),
+            "progress_pct": progress_pct,
+            "next_stage": next_stage,
+            "estimate_completeness": completeness_label,
+            "completeness_badge_cls": completeness_cls,
+            "area_sync": area_sync,
+            "counts": {
+                "items": len(items_list),
+                "measured": measured_cnt,
+                "priced": priced_cnt,
+                "unpriced": unpriced_cnt,
+                "mb_rows": mb_cnt,
+                "bbs_rows": bbs_cnt,
+                "rate_analyses": ra_cnt,
+            },
+        }
+
     @application.route("/projects/<int:project_id>")
     @login_required
     def project_detail(project_id):
         project = _get_authorized_project_or_404(project_id)
         totals = project_totals(project)
+        workflow = _compute_project_workflow_state(project, totals)
         return render_template(
             "project_detail.html",
             project=project,
             totals=totals,
+            workflow=workflow,
             item_types=ALLOWED_ITEM_TYPES,
             categories=ALLOWED_CATEGORIES,
             units=ALLOWED_UNITS,
             work_sections=ALLOWED_WORK_SECTIONS,
         )
+
+    @application.route("/projects/<int:project_id>/sync-revision", methods=["POST"])
+    @login_required
+    def project_sync_revision(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        next_target = (request.form.get("next") or "").strip()
+        redirect_url = next_target if _is_safe_next_url(next_target) else url_for("project_detail", project_id=project.id)
+
+        if request.form.get("confirm_sync") != "1":
+            flash("Tick the confirmation checkbox before synchronizing Built-Up Area and BIM quantities.", "error")
+            return redirect(redirect_url)
+
+        ver_id = request.form.get("version_id", type=int)
+        versions = BuildingModelVersion.query.filter_by(project_id=project.id).order_by(
+            BuildingModelVersion.version_num.desc()
+        ).all()
+        if not versions:
+            flash("No saved BIM design revision found to synchronize.", "error")
+            return redirect(redirect_url)
+
+        selected_ver = (
+            next((v for v in versions if v.id == ver_id), None)
+            if ver_id
+            else next((v for v in versions if _version_has_geometry(v)), versions[0])
+        )
+        if selected_ver is None:
+            flash("Selected design revision does not belong to this project.", "error")
+            return redirect(redirect_url)
+
+        try:
+            bm = validate_building_model(json.loads(selected_ver.model_json or "{}"))
+        except (ValueError, json.JSONDecodeError, TypeError) as exc:
+            flash(f"Could not read selected BIM revision: {exc}", "error")
+            return redirect(redirect_url)
+
+        if not bm.rooms and not bm.slabs:
+            flash("Selected revision has no rooms or slabs yet. Generate a layout first.", "error")
+            return redirect(redirect_url)
+
+        latest_survey = SiteSurvey.query.filter_by(project_id=project.id).order_by(SiteSurvey.id.desc()).first()
+        max_cov = float(latest_survey.max_ground_coverage_pct if latest_survey else 60.0)
+        max_far = float(latest_survey.max_far if latest_survey else 2.0)
+        area_b = compute_model_area_breakdown(bm, max_far=max_far, max_coverage_pct=max_cov)
+
+        floors_count = max(1, len(bm.floors))
+        bim_total_bua = round(float(area_b["total_built_up_area"]), 2)
+        bua_per_floor = round(bim_total_bua / floors_count, 2)
+
+        project.active_design_version_id = selected_ver.id
+        project.floors = floors_count
+        project.built_up_area = bua_per_floor
+        project.sync_total_area()
+
+        has_synced_items = any(
+            "[AI_BIM_SYNC]" in ((it.description or "") + (it.measurement_notes or ""))
+            for it in project.items
+        )
+        also_sync_boq = request.form.get("sync_quantities") == "1" or has_synced_items
+
+        if also_sync_boq:
+            services_ctx = _get_services_context_for_bridge(project, bm)
+            sbc_val = latest_survey.soil_bearing_kpa if latest_survey else None
+            footing_side_m = 1.40
+            try:
+                s_chk = run_preliminary_checks(bm, soil_sbc_kpa=sbc_val, concrete_grade="M25")
+                footing_side_m = round(max(1.1, math.sqrt(float(s_chk["footing_check"]["req_area_m2"]))), 2)
+            except ValueError:
+                footing_side_m = 1.40
+
+            res = sync_building_model_to_boq(
+                db,
+                project,
+                bm,
+                EstimateItem=EstimateItem,
+                MeasurementRow=MeasurementRow,
+                BarBendingRow=BarBendingRow,
+                apply_rate_template_fn=apply_rate_template_to_item,
+                sync_item_fn=sync_item_from_measurement_rows,
+                services_summary=services_ctx,
+                footing_side_m=footing_side_m,
+                concrete_grade="M25",
+                rate_source="local",
+                rate_source_label=f"Synchronized from Revision v{selected_ver.version_num}",
+                replace_existing_synced=True,
+                require_approved=False,
+                active_version_id=selected_ver.id,
+            )
+            db.session.commit()
+            flash(
+                f"Confirmed Revision v{selected_ver.version_num} as source of truth: Built-Up Area synced to "
+                f"{project.total_built_up_area:.2f} m² ({project.floors} × {project.built_up_area:.2f} m²) "
+                f"and refreshed {res['items_synced']} BIM BOQ item(s) + {res['bbs_rows_synced']} BBS row(s) without duplicates.",
+                "success",
+            )
+        else:
+            db.session.commit()
+            flash(
+                f"Confirmed Revision v{selected_ver.version_num}: Built-Up Area synced to "
+                f"{project.total_built_up_area:.2f} m² ({project.floors} × {project.built_up_area:.2f} m²).",
+                "success",
+            )
+        return redirect(redirect_url)
 
     @application.route("/projects/<int:project_id>/items", methods=["POST"])
     @login_required
@@ -6353,8 +6780,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         active_ver = None
         if req_ver_id:
             active_ver = next((v for v in versions if v.id == req_ver_id), None)
+        if active_ver is None and getattr(project_obj, "active_design_version_id", None):
+            active_ver = next((v for v in versions if v.id == project_obj.active_design_version_id), None)
         if active_ver is None and versions:
-            active_ver = versions[0]
+            active_ver = next((v for v in versions if _version_has_geometry(v)), versions[0])
 
         latest_survey = SiteSurvey.query.filter_by(project_id=project_obj.id).order_by(SiteSurvey.id.desc()).first()
         if active_ver and active_ver.model_json and active_ver.model_json != "{}":
@@ -6439,10 +6868,11 @@ def create_app(test_config: dict | None = None) -> Flask:
                         area_summary,
                         design_status="preliminary",
                     )
+                    project.active_design_version_id = new_ver.id
                     db.session.commit()
                     flash(
                         f"Generated & saved Revision v{new_ver.version_num} ({len(bm.rooms)} rooms, {len(bm.walls)} walls, "
-                        f"Plinth {area_summary['total_plinth_area']:.2f} m² / FAR {area_summary['achieved_far']:.2f}).",
+                        f"Plinth {area_summary['total_plinth_area']:.2f} m² / Built-up {area_summary['total_built_up_area']:.2f} m² / FAR {area_summary['achieved_far']:.2f}).",
                         "success",
                     )
                     return redirect(url_for("project_floor_planner", project_id=project.id, version_id=new_ver.id, unit=disp_unit, floor=floor_level))
@@ -6498,6 +6928,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                         area_summary,
                         design_status="reviewed",
                     )
+                    project.active_design_version_id = new_ver.id
                     db.session.commit()
                     flash(
                         f"Saved Edited Floor Revision v{new_ver.version_num} (Floor {target_lvl}; "
@@ -6937,12 +7368,8 @@ def create_app(test_config: dict | None = None) -> Flask:
             mimetype="application/x-step",
         )
 
-    @application.route("/projects/<int:project_id>/cost-bridge", methods=["GET", "POST"])
-    @login_required
-    def project_cost_bridge(project_id):
-        project = _get_authorized_project_or_404(project_id)
-        _versions, active_ver, latest_survey, bm = _resolve_planner_revision(project)
-        latest_plan = BuildingServicesPlan.query.filter_by(project_id=project.id).order_by(
+    def _get_services_context_for_bridge(project_obj: Project, bm) -> dict:
+        latest_plan = BuildingServicesPlan.query.filter_by(project_id=project_obj.id).order_by(
             BuildingServicesPlan.id.desc()
         ).first()
         services_ctx = dict(bm.services_summary or {})
@@ -6959,6 +7386,14 @@ def create_app(test_config: dict | None = None) -> Flask:
                 }
             except (json.JSONDecodeError, TypeError):
                 pass
+        return services_ctx
+
+    @application.route("/projects/<int:project_id>/cost-bridge", methods=["GET", "POST"])
+    @login_required
+    def project_cost_bridge(project_id):
+        project = _get_authorized_project_or_404(project_id)
+        versions, active_ver, latest_survey, bm = _resolve_planner_revision(project)
+        services_ctx = _get_services_context_for_bridge(project, bm)
 
         sbc_val = latest_survey.soil_bearing_kpa if latest_survey else None
         concrete_grade = "M25"
@@ -7013,14 +7448,15 @@ def create_app(test_config: dict | None = None) -> Flask:
                         rate_edition_date=rate_date,
                         replace_existing_synced=True,
                         require_approved=True,
+                        active_version_id=active_ver.id if active_ver else None,
                     )
                     db.session.commit()
                     flash(
                         f"Synchronized {res['items_synced']} BIM/Services BOQ items & {res['bbs_rows_synced']} BBS entries "
-                        f"({res['total_steel_kg']:.1f} kg steel) cleanly into Project BOQ, Measurement Book & Rate Analysis.",
+                        f"({res['total_steel_kg']:.1f} kg steel) and synced Built-Up Area ({res['bim_total_built_up_area_m2']:.2f} m²) cleanly.",
                         "success",
                     )
-                    return redirect(url_for("project_cost_bridge", project_id=project.id))
+                    return redirect(url_for("project_cost_bridge", project_id=project.id, version_id=active_ver.id if active_ver else ""))
             except ValueError as exc:
                 db.session.rollback()
                 flash(f"Cost Bridge blocked: {exc}", "error")
@@ -7041,9 +7477,11 @@ def create_app(test_config: dict | None = None) -> Flask:
 
         totals = project_totals(project)
         aggregated = aggregate_project_resources(project.items)
+        layout_versions = [v for v in versions if _version_has_geometry(v)] or versions
         return render_template(
             "studio/cost_bridge.html",
             project=project,
+            versions=layout_versions,
             active_ver=active_ver,
             bm=bm,
             bridge_status=bridge_status,

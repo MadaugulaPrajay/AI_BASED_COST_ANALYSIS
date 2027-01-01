@@ -116,17 +116,30 @@
     {% if current_user %}
       <a class="{{ 'is-active' if request.endpoint == 'index' else '' }}" href="{{ url_for('index') }}">Projects</a>
       <a class="{{ 'is-active' if request.endpoint == 'new_project' else '' }}" href="{{ url_for('new_project') }}">New project</a>
-      <a class="nav-ai {{ 'is-active' if request.endpoint in ('assistant_shortcut', 'ai_assistant') else '' }}" href="{{ url_for('assistant_shortcut') }}">Chat with AI</a>
-      <a class="{{ 'is-active' if request.endpoint == 'account_profile' else '' }}" href="{{ url_for('account_profile') }}">Profile</a>
-      <a class="{{ 'is-active' if request.endpoint == 'change_password' else '' }}" href="{{ url_for('change_password') }}">Password</a>
+      {% set ai_href = url_for('ai_assistant', project_id=project.id) if (project is defined and project and project.id) else url_for('assistant_shortcut') %}
+      <a class="nav-ai {{ 'is-active' if request.endpoint in ('assistant_shortcut', 'ai_assistant') else '' }}" href="{{ ai_href }}" title="Open Gemini AI Construction Assistant">Chat with AI</a>
       {% if current_user.role == 'admin' %}
         <a class="{{ 'is-active' if request.endpoint == 'admin_users' else '' }}" href="{{ url_for('admin_users') }}">Admin</a>
       {% endif %}
-      <a class="badge badge-link" href="{{ url_for('account_profile') }}">{{ current_user.username }} ({{ current_user.role }})</a>
-      <form class="inline-form" method="post" action="{{ url_for('logout') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="link nav-logout" type="submit">Logout</button>
-      </form>
+      <div class="account-menu">
+        <button type="button" class="account-trigger badge-link" id="account-menu-btn" aria-expanded="false" aria-haspopup="true" title="Account profile, password, recovery codes & sign out">
+          <span>{{ current_user.username }} ({{ current_user.role }})</span>
+          <span aria-hidden="true">▾</span>
+        </button>
+        <div class="account-dropdown" id="account-dropdown" role="menu">
+          <div class="account-meta">
+            <strong>{{ current_user.full_name or current_user.username }}</strong>
+            <small class="muted">{{ current_user.email }}</small>
+          </div>
+          <a role="menuitem" class="{{ 'is-active' if request.endpoint == 'account_profile' else '' }}" href="{{ url_for('account_profile') }}">Profile &amp; Identity</a>
+          <a role="menuitem" class="{{ 'is-active' if request.endpoint == 'change_password' else '' }}" href="{{ url_for('change_password') }}">Password &amp; Recovery</a>
+          <hr class="hr-line">
+          <form class="inline-form" method="post" action="{{ url_for('logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="link nav-logout" type="submit" role="menuitem">Logout</button>
+          </form>
+        </div>
+      </div>
     {% else %}
       <a class="{{ 'is-active' if request.endpoint == 'public_demo' else '' }}" href="{{ url_for('public_demo') }}">Public Demo</a>
       <a class="{{ 'is-active' if request.endpoint == 'login' else '' }}" href="{{ url_for('login') }}">Sign In</a>
@@ -154,8 +167,14 @@
   {% endwith %}
   {% block content %}{% endblock %}
 </main>
+{% if current_user and project is defined and project and project.id and request.endpoint != 'ai_assistant' %}
+<a class="floating-ai-pill" href="{{ url_for('ai_assistant', project_id=project.id) }}" title="Ask Gemini AI Construction Assistant about {{ project.name }}">
+  <span aria-hidden="true">✦</span>
+  <span>AI Assistant</span>
+</a>
+{% endif %}
 <footer>Academic prototype · Verify measurements and rates before professional use</footer>
-<script src="{{ url_for('static', filename='js/app_common.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/app_common.js') }}?v=4"></script>
 <script src="{{ url_for('static', filename='js/charts.js') }}"></script>
 </body>
 </html>

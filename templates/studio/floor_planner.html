@@ -113,6 +113,34 @@
   </div>
 </div>
 
+{% if active_ver and ((area_summary.total_built_up_area - project.total_built_up_area)|abs > 0.25 or bm.floors|length != project.floors) %}
+<section class="panel sync-panel is-mismatch">
+  <div class="section-head" style="margin-top:0">
+    <div>
+      <h2 style="margin-bottom:4px">Built-Up Area Differs from Project Summary</h2>
+      <p class="small muted">
+        Revision v{{ active_ver.version_num }} Built-Up Area: <strong>{{ "%.2f"|format(area_summary.total_built_up_area) }} m²</strong> ({{ bm.floors|length }} floors)
+        vs. Project Summary: <strong>{{ "%.2f"|format(project.total_built_up_area) }} m²</strong> ({{ project.floors }} floors).
+      </p>
+    </div>
+    <form method="post" action="{{ url_for('project_sync_revision', project_id=project.id) }}" class="actions" data-loading-form="Syncing...">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="version_id" value="{{ active_ver.id }}">
+      <input type="hidden" name="next" value="{{ url_for('project_floor_planner', project_id=project.id, version_id=active_ver.id, unit=disp_unit, floor=floor_level) }}">
+      <label class="check-inline small">
+        <input type="checkbox" name="confirm_sync" value="1" required>
+        <span>Confirm Rev v{{ active_ver.version_num }}</span>
+      </label>
+      <label class="check-inline small">
+        <input type="checkbox" name="sync_quantities" value="1" checked>
+        <span>Recalc BOQ &amp; BBS</span>
+      </label>
+      <button type="submit" class="button primary">Sync Built-Up Area &amp; Quantities →</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
 <section class="panel">
   <div class="section-head" style="margin-top:0">
     <div>
