@@ -10,6 +10,7 @@ import uuid
 from zipfile import BadZipFile
 
 import click
+from dotenv import load_dotenv
 
 from flask import (
     Flask,
@@ -1669,6 +1670,10 @@ def _parse_excel_header(header_row) -> dict[str, int]:
 
 
 def create_app(test_config: dict | None = None) -> Flask:
+    dotenv_file = BASE_DIR / ".env"
+    if dotenv_file.exists():
+        load_dotenv(dotenv_path=dotenv_file, override=False)
+
     application = Flask(__name__)
     data_dir = Path(os.environ["DATA_DIR"]) if os.environ.get("DATA_DIR") else BASE_DIR
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -1849,6 +1854,13 @@ def create_app(test_config: dict | None = None) -> Flask:
     @application.route("/health")
     def health_check():
         return jsonify({"status": "ok"}), 200
+
+    @application.route("/favicon.ico")
+    def favicon():
+        icon_path = BASE_DIR / "static" / "favicon.svg"
+        if icon_path.exists():
+            return send_file(icon_path, mimetype="image/svg+xml")
+        return ("", 204)
 
     @application.errorhandler(RequestEntityTooLarge)
     def handle_file_too_large(_err):
