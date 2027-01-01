@@ -1,6 +1,6 @@
 # AI-Based Construction Estimation & Cost Analysis System
 
-A Flask + SQLite web application for civil engineering quantity takeoff, IS 1200 Measurement Book calculations, resource-based rate analysis, IS 2502 Bar Bending Schedule (BBS), AutoCAD `.dxf` extraction, Explainable ML cost forecasting (`scikit-learn`), and an Explainable Gemini AI Construction Assistant.
+A Flask + SQLite civil engineering and **AI BIM VISION** web application featuring an 8-module project workflow dashboard, IS 1200 Measurement Book quantity takeoff, resource-based rate analysis, IS 2502 Bar Bending Schedule (BBS), AutoCAD `.dxf` extraction, Explainable ML cost forecasting (`scikit-learn`), an Explainable Gemini AI Construction Assistant, and integrated Site/Vastu, 2D Floor Planning, MEP Services, and Interactive 3D/IFC4 BIM modeling.
 
 ## Requirements
 - Python 3.10 or newer
@@ -54,7 +54,7 @@ The application currently accepts `.xlsx` files only.
 - GST % is configurable per project (default: `18%` on the pre-tax total: `subtotal + contingency + overheads + contractor profit`).
 - Cost per m² = `grand_total / total_built_up_area`.
 
-## Implemented engineering modules (Stages 1 to 6)
+## Implemented engineering modules (Stages 1 to 10)
 - **Stage 1 — Project & BOQ foundation:** Total built-up area (`area_per_floor × floors`), configurable Contingency / Overheads / Contractor Profit / GST, separated `Measured`, `Provisional`, and `Lump-Sum` subtotals, Excel import/export, and PDF export.
 - **Stage 2 — IS 1200 Measurement Book & Quantity Estimation Engine (`/projects/<id>/estimator`, `/items/<id>/measurements`):**
   - Multi-row Measurement Book stored in SQLite (`measurement_row`) and synced automatically to BOQ item quantities and amounts.
@@ -90,6 +90,15 @@ The application currently accepts `.xlsx` files only.
   - Unified drawing ingestion supporting **Floor Plan Images / PDFs** (`.png`, `.jpg`, `.jpeg`, `.webp`, `.pdf` via Gemini Vision with magic-byte upload checks and explicit missing-dimension flags) as well as **AutoCAD `.dxf` drawings** (`ezdxf` offline + 1-click Sample G+2 CAD loader).
   - Stages extracted components in an editable engineering review table with pre-filled demonstration Local Market rates (optional/toggleable for unpriced takeoff) before running Python's IS 1200 & Rate Analysis engines.
   - Generates 4-phase construction sequencing (Site & Substructure → RCC Frame & Masonry → Plastering, Flooring & Openings → Finishing & MEP), labour-driven Gantt timeline, cumulative weekly cash-flow S-curve (`charts.js`), material/labour cost summary, ML benchmark cross-check, and Planning PDF export.
+- **Stage 9 — AI BIM VISION (`design_studio/`, `/projects/<id>/site-analysis`, `/floor-planner`, `/services`, `/studio-3d`, `/cost-bridge`, `/visualization`):**
+  - **Site, Setbacks & Indian Vastu (`/projects/<id>/site-analysis`):** Plot geometry (`ft`/`m`), road-facing configuration, setbacks, FAR/ground coverage checks, and Classical / Telugu Vastu directional analysis.
+  - **Editable 2D Floor Planner & AutoCAD DXF (`/projects/<id>/floor-planner`):** Parametric layout generation, interactive room editing with saved design revisions (`BuildingModelVersion`), live SVG floor plan, and AutoCAD `.dxf` export.
+  - **Building Services / MEP (`/projects/<id>/services`):** Domestic water supply (`lpcd`), UGT/OHT sizing, connected/diversity electrical load, sewage/septic, and stormwater rainwater harvesting calculations.
+  - **3D BIM, Structural & Cost Bridge (`/projects/<id>/studio-3d`, `/cost-bridge`, `/visualization`):** Three.js 3D viewer, binary GLB & IFC4 STEP export, IS 456/875/1893 preliminary checks, approval-gated BIM/Services-to-BOQ/MB/BBS bridge with AP SOR / Local Market rates, rendering presets, AR `.glb` viewer (`model-viewer`), 4-phase construction animation timeline, and unified AI BIM PDF/Excel reports.
+- **Stage 10 — 8-Module Project Workflow Dashboard, Area Sync & Batch AI Approvals (`/projects/<id>`, `/projects/<id>/sync-revision`):**
+  - Organizes all routes into **8 guided workflow stages** with completion progress, contextual `Continue Project` navigation, topbar **Account Menu**, **Project Settings** danger-zone delete confirmation, and a persistent **AI Assistant** shortcut across project pages.
+  - Resolves built-up area mismatches via user-confirmed revision synchronization (`POST /projects/<id>/sync-revision`), updating project built-up area from the selected saved geometry revision and recalculating dependent BIM/BBS/MB/BOQ items cleanly without duplicate rows.
+  - Supports multi-item inline/batch approvals and persistent extraction state in the Gemini AI Construction Assistant.
 
 ## Project structure
 ```text
@@ -110,7 +119,7 @@ The application currently accepts `.xlsx` files only.
 ├── data/                    # Normative residential cost benchmark CSV
 ├── templates/               # Jinja2 HTML views
 ├── static/                  # CSS, CSP-safe JS (SVG charts, 3D canvas, theme toggle), vendored assets, Excel template
-├── tests/                   # Comprehensive pytest suite (Steps 1–16 covering estimation, security & AI BIM VISION)
+├── tests/                   # Comprehensive pytest suite (Steps 1–17 covering estimation, security & AI BIM VISION; 91 tests)
 ├── .env.example             # Environment variable template (copy to .env)
 ├── .gitignore               # Excludes .env, .venv, construction.db, uploads/*
 └── requirements.txt
